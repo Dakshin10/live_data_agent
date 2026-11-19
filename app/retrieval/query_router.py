@@ -93,6 +93,9 @@ class QueryRouter:
         # 3. Ranking Intent
         if intent == "ranking":
             target_cities = cities or ([city] if city else [])
+            if not target_cities:
+                target_cities = self.retriever.get_indexed_cities()
+
             partitioned = self.retriever.get_multi_city_readings(
                 cities=target_cities,
                 start_epoch=start_epoch,

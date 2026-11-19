@@ -214,6 +214,25 @@ class WeatherRetriever(BaseRetriever):
             results[city] = docs
         return results
 
+    def get_indexed_cities(self) -> List[str]:
+        """Retrieve all distinct city names currently present in the vector collection."""
+        try:
+            records, _ = self.client.scroll(
+                collection_name=self.collection_name,
+                limit=500,
+                with_payload=True,
+                with_vectors=False,
+            )
+            cities: List[str] = []
+            for r in records:
+                c = (r.payload or {}).get("city")
+                if c and c not in cities:
+                    cities.append(c)
+            return sorted(cities)
+        except Exception as exc:
+            logger.warning_ctx(f"Could not retrieve indexed cities: {exc}")
+            return []
+
     def semantic_search(
         self,
         query: str,
