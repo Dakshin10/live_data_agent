@@ -1,0 +1,250 @@
+"""Grounded Answer Generation Chain using Groq via LangChain.
+
+Generates concise, factual, and strictly grounded natural-language responses
+based exclusively on retrieved weather records and deterministic Python analytics.
+Does not introduce custom Pydantic schemas.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Dict, List, Optional
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_groq import ChatGroq
+
+from app.config import Settings, get_settings
+from app.observability.logging import get_logger
+
+logger = get_logger(__name__)
+
+SYSTEM_PROMPT = """You are a professional weather analytics assistant.
+Your responsibility is to generate factual, concise, and grounded answers using ONLY the provided weather observations, deterministic Python calculations, and freshness metadata.
+
+STRICT GROUNDING RULES:
+1. Answer exclusively from the provided Context and Python Analytics. Never invent, estimate, or extrapolate numerical values.
+2. Never fabricate timestamps or dates. Cite the provided observation timestamps.
+3. Every answer must mention or include the relevant source observation timestamps.
+4. If stale data warnings are provided, you MUST explicitly mention the staleness warning and the last observation time in your response.
+5. If data coverage is limited or insufficient data exists, explicitly state the limitation.
+6. Clearly distinguish missing data (None/unavailable) from zero values (e.g. "rainfall unavailable" vs "0.0 mm rainfall").
+7. Do not make unsupported future predictions or speculate beyond the retrieved records.
+8. Always preserve physical units of measurement (°C, %, mm, km/h, hPa).
+9. Do not mention internal system mechanics (e.g., do not say "in the retrieved JSON payload" or "according to the LangChain Document").
+10. Keep the response natural, professional, and directly focused on answering the user's inquiry.
+"""
+
+USER_PROMPT_TEMPLATE = """User Question: {question}
+
+Retrieved Weather Context:
+{context_text}
+
+Deterministic Python Analytics Results:
+{analytics_text}
+
+Data Freshness & Provenance:
+- Is Stale: {is_stale}
+- Warnings: {warnings_text}
+- Source Observation Timestamps: {source_timestamps_text}
+
+Provide a grounded, accurate, and concise answer adhering strictly to the system rules."""
+
+
+def format_context_documents(documents: List[Any], max_docs: int = 15) -> str:
+    """Format retrieved document contents for prompt injection."""
+    if not documents:
+        return "No weather records retrieved."
+
+    lines: List[str] = []
+    for idx, doc in enumerate(documents[:max_docs], start=1):
+        content = getattr(doc, "page_content", str(doc))
+        lines.append(f"[{idx}] {content}")
+
+    if len(documents) > max_docs:
+        lines.append(f"... and {len(documents) - max_docs} additional observations considered in analytics.")
+
+    return "\n".join(lines)
+
+
+class AnswerGenerationChain:
+    """Production grounded answer generation chain."""
+
+    def __init__(
+        self,
+        settings: Optional[Settings] = None,
+        llm: Optional[Any] = None,
+    ) -> None:
+        self.settings = settings or get_settings()
+        self.llm = llm or self._build_llm()
+        self.prompt = ChatPromptTemplate.from_messages([
+            ("system", SYSTEM_PROMPT),
+            MessagesPlaceholder(variable_name="chat_history"),
+            ("human", USER_PROMPT_TEMPLATE),
+        ])
+
+    def _build_llm(self) -> Optional[ChatGroq]:
+        """Initialize ChatGroq LLM if API key is provided."""
+        api_key = self.settings.groq_api_key
+        if not api_key:
+            logger.warning_ctx(
+                "GROQ_API_KEY is not set. AnswerGenerationChain will use deterministic grounded template generator."
+            )
+            return None
+
+        try:
+            return ChatGroq(
+                groq_api_key=api_key,
+                model_name=self.settings.groq_model,
+                temperature=0.0,
+            )
+        except Exception as exc:
+            logger.warning_ctx(f"Failed to initialize ChatGroq for answer generation: {exc}")
+            return None
+
+    def _generate_template_fallback(
+        self,
+        question: str,
+        intent: str,
+        city: Optional[str],
+        analytics: Dict[str, Any],
+        freshness: Dict[str, Any],
+        documents: List[Any],
+    ) -> str:
+        """Deterministic grounded response synthesizer for offline use or when LLM is unavailable."""
+        stale_warning = ""
+        if freshness.get("is_stale") and freshness.get("warnings"):
+            stale_warning = f" {freshness['warnings'][0]}"
+
+        # 1. Latest Reading
+        if intent == "latest" and documents:
+            doc = documents[0]
+            content = getattr(doc, "page_content", "")
+            meta = getattr(doc, "metadata", {})
+            temp = meta.get("temperature")
+            hum = meta.get("humidity")
+            ts = meta.get("recorded_at")
+            city_name = meta.get("city", city or "the city")
+
+            parts = [f"The latest recorded temperature in {city_name} is {temp}°C (recorded at {ts})."]
+            if hum is not None:
+                parts.append(f"Relative humidity is {hum}%.")
+            if stale_warning:
+                parts.append(stale_warning)
+            return " ".join(parts)
+
+        # 2. Average
+        if intent == "average" and analytics.get("average") is not None:
+            avg_val = analytics["average"]
+            unit = analytics.get("unit", "")
+            metric = analytics.get("metric", "value")
+            count = analytics.get("valid_count", 0)
+            start_ts = analytics.get("start_time")
+            end_ts = analytics.get("end_time")
+
+            time_range_str = f"between {start_ts} and {end_ts}" if start_ts and end_ts else ""
+            res = (
+                f"The average {metric} in {city or 'the city'} was {avg_val}{unit} "
+                f"{time_range_str} based on {count} valid observations.{stale_warning}"
+            )
+            return res.strip()
+
+        # 3. Minimum
+        if intent == "minimum" and analytics.get("minimum") is not None:
+            min_val = analytics["minimum"]
+            unit = analytics.get("unit", "")
+            ts = analytics.get("recorded_at")
+            return f"The minimum recorded {analytics.get('metric', 'value')} was {min_val}{unit} (recorded at {ts}).{stale_warning}"
+
+        # 4. Maximum
+        if intent == "maximum" and analytics.get("maximum") is not None:
+            max_val = analytics["maximum"]
+            unit = analytics.get("unit", "")
+            ts = analytics.get("recorded_at")
+            return f"The maximum recorded {analytics.get('metric', 'value')} was {max_val}{unit} (recorded at {ts}).{stale_warning}"
+
+        # 5. Comparison
+        if intent == "comparison" and "cities" in analytics:
+            delta = analytics.get("comparison_delta")
+            if delta:
+                c1 = delta["reference_city"]
+                c2 = delta["comparison_city"]
+                diff = delta["absolute_difference"]
+                higher = delta["higher_city"]
+                unit = delta["unit"]
+                avg1 = analytics["cities"][c1].get("average")
+                avg2 = analytics["cities"][c2].get("average")
+                return (
+                    f"Comparison between {c1} and {c2}: {c1} average was {avg1}{unit}, "
+                    f"while {c2} average was {avg2}{unit}. {higher} was higher by {diff}{unit}.{stale_warning}"
+                )
+
+        # 6. Ranking
+        if intent == "ranking" and "ranked_cities" in analytics:
+            ranks = analytics["ranked_cities"]
+            if ranks:
+                top = ranks[0]
+                return (
+                    f"{top['city']} had the highest recorded {top['metric']} at {top['value']}{top['unit']} "
+                    f"(ranked #1 of {len(ranks)} available cities).{stale_warning}"
+                )
+
+        # 7. Fallback to first document content
+        if documents:
+            doc = documents[0]
+            content = getattr(doc, "page_content", "")
+            return f"{content}{stale_warning}"
+
+        return "No weather data was found matching your query."
+
+    async def agenerate_answer(
+        self,
+        question: str,
+        context_documents: List[Any],
+        analytics: Dict[str, Any],
+        freshness: Dict[str, Any],
+        intent: str = "latest",
+        city: Optional[str] = None,
+        chat_history: Optional[List[BaseMessage]] = None,
+    ) -> str:
+        """Generate a grounded natural-language answer using LCEL chain or deterministic fallback."""
+        history = chat_history or []
+
+        if not context_documents and not analytics:
+            return "I could not find any weather records matching your query. Please specify a supported city or adjust the time window."
+
+        # If LLM is active, run grounded LCEL chain
+        if self.llm is not None:
+            try:
+                chain = self.prompt | self.llm | StrOutputParser()
+                context_text = format_context_documents(context_documents)
+                analytics_text = json.dumps(analytics, indent=2)
+                warnings_text = "; ".join(freshness.get("warnings", [])) or "None"
+                source_ts_text = ", ".join(freshness.get("source_timestamps", [])) or "None"
+
+                answer = await chain.ainvoke({
+                    "question": question,
+                    "chat_history": history,
+                    "context_text": context_text,
+                    "analytics_text": analytics_text,
+                    "is_stale": freshness.get("is_stale", False),
+                    "warnings_text": warnings_text,
+                    "source_timestamps_text": source_ts_text,
+                })
+                return answer.strip()
+            except Exception as exc:
+                logger.warning_ctx(
+                    f"Groq answer generation failed; falling back to template generator: {exc}",
+                    error=str(exc),
+                )
+
+        # Fallback to deterministic grounded response synthesizer
+        return self._generate_template_fallback(
+            question=question,
+            intent=intent,
+            city=city,
+            analytics=analytics,
+            freshness=freshness,
+            documents=context_documents,
+        )

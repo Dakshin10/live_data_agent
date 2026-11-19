@@ -287,6 +287,15 @@ class QueryUnderstandingChain:
                 # Capitalize canonically
                 found_cities.append(c.capitalize())
 
+        # If no known city matched, inspect prepositional city patterns: "in <City>", "for <City>", "at <City>"
+        if not found_cities:
+            prep_matches = re.findall(r"\b(?:in|at|for)\s+([A-Za-z]+)", question)
+            stop_words = {"the", "a", "an", "all", "today", "yesterday", "last", "past", "any", "which"}
+            for m in prep_matches:
+                clean_m = m.strip()
+                if clean_m.lower() not in stop_words and len(clean_m) > 1:
+                    found_cities.append(clean_m.capitalize())
+
         city = found_cities[0] if found_cities else None
         comp_city = found_cities[1] if len(found_cities) > 1 else None
 
