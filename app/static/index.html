@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Weather Metrics RAG Intelligence</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card-bg: rgba(22, 27, 46, 0.7);
+      --card-border: rgba(255, 255, 255, 0.08);
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --accent: #06b6d4;
+      --text-main: #f3f4f6;
+      --text-muted: #9ca3af;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --radius: 12px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: radial-gradient(circle at top left, #1e1b4b 0%, #0b0f19 50%, #030712 100%);
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      padding: 1.25rem 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--card-border);
+      backdrop-filter: blur(12px);
+      background: rgba(11, 15, 25, 0.6);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .brand-icon {
+      width: 38px;
+      height: 38px;
+      background: linear-gradient(135deg, var(--primary), var(--accent));
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.3rem;
+    }
+
+    .brand h1 {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      background: linear-gradient(to right, #fff, #cbd5e1);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .brand span {
+      font-size: 0.75rem;
+      background: rgba(59, 130, 246, 0.15);
+      color: #60a5fa;
+      padding: 0.2rem 0.5rem;
+      border-radius: 999px;
+      border: 1px solid rgba(59, 130, 246, 0.3);
+      margin-left: 0.5rem;
+    }
+
+    .nav-links a {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 0.875rem;
+      margin-left: 1.5rem;
+      transition: color 0.2s;
+    }
+
+    .nav-links a:hover {
+      color: #fff;
+    }
+
+    main {
+      flex: 1;
+      max-width: 1200px;
+      width: 100%;
+      margin: 2rem auto;
+      padding: 0 1.5rem;
+      display: grid;
+      grid-template-columns: 1fr 340px;
+      gap: 2rem;
+    }
+
+    @media (max-width: 900px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius);
+      padding: 1.5rem;
+      backdrop-filter: blur(16px);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
+    }
+
+    .query-box {
+      margin-bottom: 1.5rem;
+    }
+
+    .input-wrapper {
+      position: relative;
+      display: flex;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }
+
+    input[type="text"] {
+      flex: 1;
+      background: rgba(15, 23, 42, 0.8);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 10px;
+      padding: 0.85rem 1.25rem;
+      color: #fff;
+      font-size: 1rem;
+      outline: none;
+      transition: all 0.2s;
+    }
+
+    input[type="text"]:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25);
+    }
+
+    button {
+      background: linear-gradient(135deg, var(--primary), #1d4ed8);
+      color: white;
+      border: none;
+      border-radius: 10px;
+      padding: 0 1.5rem;
+      font-weight: 600;
+      font-size: 0.95rem;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      transition: all 0.2s;
+    }
+
+    button:hover {
+      background: linear-gradient(135deg, var(--primary-hover), #1e40af);
+      transform: translateY(-1px);
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    .quick-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }
+
+    .chip {
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 999px;
+      padding: 0.35rem 0.75rem;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .chip:hover {
+      background: rgba(59, 130, 246, 0.15);
+      color: #93c5fd;
+      border-color: rgba(59, 130, 246, 0.3);
+    }
+
+    /* Response section */
+    .answer-card {
+      margin-top: 1.5rem;
+      display: none;
+    }
+
+    .answer-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid var(--card-border);
+    }
+
+    .meta-tag {
+      font-size: 0.75rem;
+      padding: 0.2rem 0.6rem;
+      border-radius: 6px;
+      background: rgba(59, 130, 246, 0.15);
+      color: #60a5fa;
+      font-weight: 500;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .answer-text {
+      font-size: 1.05rem;
+      line-height: 1.6;
+      color: #f1f5f9;
+      margin-bottom: 1.25rem;
+    }
+
+    .badge-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.25rem 0.6rem;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      font-weight: 500;
+    }
+
+    .badge-success { background: rgba(16, 185, 129, 0.15); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); }
+    .badge-warning { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); }
+    .badge-info { background: rgba(6, 182, 212, 0.15); color: #22d3ee; border: 1px solid rgba(6, 182, 212, 0.3); }
+
+    .analytics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 0.75rem;
+      margin-top: 1rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--card-border);
+    }
+
+    .stat-box {
+      background: rgba(15, 23, 42, 0.6);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 0.75rem;
+    }
+
+    .stat-label {
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .stat-value {
+      font-size: 1.25rem;
+      font-weight: 700;
+      color: #fff;
+      margin-top: 0.25rem;
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    /* Side panel */
+    .sidebar-section {
+      margin-bottom: 1.5rem;
+    }
+
+    .sidebar-section h3 {
+      font-size: 0.95rem;
+      font-weight: 600;
+      margin-bottom: 0.75rem;
+      color: #e2e8f0;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .city-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+    }
+
+    .city-pill {
+      background: rgba(255, 255, 255, 0.06);
+      padding: 0.3rem 0.65rem;
+      border-radius: 6px;
+      font-size: 0.8rem;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .city-pill:hover {
+      background: rgba(59, 130, 246, 0.2);
+      color: #93c5fd;
+    }
+
+    .ingest-box input {
+      width: 100%;
+      margin-bottom: 0.5rem;
+      font-size: 0.85rem;
+      padding: 0.6rem 0.85rem;
+    }
+
+    .ingest-box button {
+      width: 100%;
+      padding: 0.6rem;
+      font-size: 0.85rem;
+      justify-content: center;
+    }
+
+    pre {
+      background: rgba(0, 0, 0, 0.4);
+      padding: 0.75rem;
+      border-radius: 8px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.75rem;
+      overflow-x: auto;
+      color: #94a3b8;
+      max-height: 200px;
+    }
+
+    .loader {
+      display: none;
+      width: 20px;
+      height: 20px;
+      border: 2px solid rgba(255, 255, 255, 0.3);
+      border-radius: 50%;
+      border-top-color: #fff;
+      animation: spin 0.8s ease-in-out infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="brand">
+      <div class="brand-icon">🌤️</div>
+      <div>
+        <h1>Weather Metrics RAG</h1>
+        <span>Production Intelligence</span>
+      </div>
+    </div>
+    <div class="nav-links">
+      <a href="/docs" target="_blank">Swagger API</a>
+      <a href="/redoc" target="_blank">ReDoc</a>
+      <a href="https://github.com/Dakshin10/live_data_agent" target="_blank">GitHub</a>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <div class="card query-box">
+        <h2>Ask Weather Intelligence</h2>
+        <p style="color: var(--text-muted); font-size: 0.875rem; margin-top: 0.25rem;">
+          Query hourly observations, deterministic analytics, comparisons, and rankings.
+        </p>
+
+        <form id="queryForm" onsubmit="handleQuery(event)">
+          <div class="input-wrapper">
+            <input type="text" id="queryInput" placeholder="e.g. What was the average temperature in Chennai over the last 6 hours?" required autocomplete="off">
+            <button type="submit" id="submitBtn">
+              <span class="loader" id="queryLoader"></span>
+              <span id="btnText">Ask</span>
+            </button>
+          </div>
+        </form>
+
+        <div class="quick-chips">
+          <span class="chip" onclick="setQuery('What is the current temperature in Chennai?')">Current Chennai</span>
+          <span class="chip" onclick="setQuery('What was the average temperature in Chennai over the last 6 hours?')">Avg Temp (Last 6h)</span>
+          <span class="chip" onclick="setQuery('Compare humidity between Chennai and Coimbatore')">Compare Chennai vs Coimbatore</span>
+          <span class="chip" onclick="setQuery('Which city had the highest temperature today?')">Highest Temp City</span>
+          <span class="chip" onclick="setQuery('Show the maximum wind speed recorded in Chennai over the last 24 hours')">Max Wind Speed</span>
+        </div>
+      </div>
+
+      <!-- Result Card -->
+      <div class="card answer-card" id="answerCard">
+        <div class="answer-header">
+          <div>
+            <span class="meta-tag" id="intentBadge">Intent</span>
+            <span class="meta-tag" id="cityBadge" style="margin-left: 0.35rem;">City</span>
+          </div>
+          <span style="font-size: 0.75rem; color: var(--text-muted); font-family: 'JetBrains Mono', monospace;" id="latencyBadge">0ms</span>
+        </div>
+
+        <div class="badge-bar" id="badgeBar"></div>
+
+        <div class="answer-text" id="answerText"></div>
+
+        <!-- Deterministic Analytics Grid -->
+        <div class="analytics-grid" id="analyticsGrid" style="display: none;"></div>
+
+        <!-- Provenance Timestamps -->
+        <div style="margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--card-border);">
+          <details>
+            <summary style="font-size: 0.75rem; color: var(--text-muted); cursor: pointer;">View Raw Provenance & Source Timestamps</summary>
+            <pre id="rawProvenance" style="margin-top: 0.5rem;"></pre>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sidebar -->
+    <aside>
+      <div class="card">
+        <div class="sidebar-section">
+          <h3>🏙️ Available Cities</h3>
+          <div class="city-list" id="cityList">
+            <span class="city-pill" onclick="setQuery('What is the current weather in Chennai?')">Chennai</span>
+            <span class="city-pill" onclick="setQuery('What is the current weather in Coimbatore?')">Coimbatore</span>
+          </div>
+        </div>
+
+        <div class="sidebar-section">
+          <h3>⚡ On-Demand Ingest</h3>
+          <div class="ingest-box">
+            <input type="text" id="ingestCityInput" placeholder="Enter city (e.g. Bengaluru)">
+            <button type="button" onclick="handleIngest()">
+              <span class="loader" id="ingestLoader"></span>
+              <span id="ingestBtnText">Ingest Open-Meteo Data</span>
+            </button>
+            <div id="ingestMsg" style="font-size: 0.75rem; margin-top: 0.5rem;"></div>
+          </div>
+        </div>
+
+        <div class="sidebar-section">
+          <h3>⚙️ System Status</h3>
+          <p style="font-size: 0.8rem; color: var(--text-muted);">
+            • <b>Vector Store</b>: Qdrant (Cosine)<br>
+            • <b>Embeddings</b>: BAAI/bge-small-en-v1.5<br>
+            • <b>Staleness Guard</b>: 20-min Threshold<br>
+            • <b>Math</b>: 100% Deterministic Python
+          </p>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    async function loadCities() {
+      try {
+        const res = await fetch('/cities');
+        const data = await res.json();
+        if (data.cities && data.cities.length > 0) {
+          const list = document.getElementById('cityList');
+          list.innerHTML = data.cities.map(c => 
+            `<span class="city-pill" onclick="setQuery('What is the current weather in ${c}?')">${c}</span>`
+          ).join('');
+        }
+      } catch (err) {
+        console.warn('Could not fetch cities:', err);
+      }
+    }
+
+    function setQuery(text) {
+      document.getElementById('queryInput').value = text;
+      handleQuery(new Event('submit'));
+    }
+
+    async function handleQuery(e) {
+      if (e) e.preventDefault();
+      const question = document.getElementById('queryInput').value.trim();
+      if (!question) return;
+
+      const submitBtn = document.getElementById('submitBtn');
+      const loader = document.getElementById('queryLoader');
+      const btnText = document.getElementById('btnText');
+      const answerCard = document.getElementById('answerCard');
+
+      submitBtn.disabled = true;
+      loader.style.display = 'inline-block';
+      btnText.style.display = 'none';
+
+      try {
+        const res = await fetch('/rag/query', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question })
+        });
+        const data = await res.json();
+
+        // Populate Result Card
+        answerCard.style.display = 'block';
+        document.getElementById('intentBadge').innerText = data.intent || 'RAG';
+        document.getElementById('cityBadge').innerText = data.city || 'GLOBAL';
+        document.getElementById('latencyBadge').innerText = `${data.latency_ms || 0} ms`;
+        document.getElementById('answerText').innerText = data.answer;
+
+        // Badges (Staleness & Quality)
+        const badgeBar = document.getElementById('badgeBar');
+        badgeBar.innerHTML = '';
+        if (data.freshness && data.freshness.is_stale) {
+          badgeBar.innerHTML += `<span class="badge badge-warning">⚠️ Stale Data (${data.freshness.age_minutes}m old)</span>`;
+        } else {
+          badgeBar.innerHTML += `<span class="badge badge-success">✓ Fresh Observation</span>`;
+        }
+
+        if (data.warnings && data.warnings.length > 0) {
+          data.warnings.forEach(w => {
+            badgeBar.innerHTML += `<span class="badge badge-info">${w}</span>`;
+          });
+        }
+
+        // Analytics Grid
+        const grid = document.getElementById('analyticsGrid');
+        grid.innerHTML = '';
+        if (data.analytics && Object.keys(data.analytics).length > 0) {
+          grid.style.display = 'grid';
+          const a = data.analytics;
+          if (a.average !== undefined) grid.innerHTML += `<div class="stat-box"><div class="stat-label">Average</div><div class="stat-value">${a.average}${a.unit||''}</div></div>`;
+          if (a.minimum !== undefined) grid.innerHTML += `<div class="stat-box"><div class="stat-label">Minimum</div><div class="stat-value">${a.minimum}${a.unit||''}</div></div>`;
+          if (a.maximum !== undefined) grid.innerHTML += `<div class="stat-box"><div class="stat-label">Maximum</div><div class="stat-value">${a.maximum}${a.unit||''}</div></div>`;
+          if (a.valid_count !== undefined) grid.innerHTML += `<div class="stat-box"><div class="stat-label">Sample Size</div><div class="stat-value">${a.valid_count} obs</div></div>`;
+          if (a.comparison_delta) {
+            grid.innerHTML += `<div class="stat-box"><div class="stat-label">Diff (${a.comparison_delta.higher_city})</div><div class="stat-value">${a.comparison_delta.absolute_difference}${a.unit||''}</div></div>`;
+          }
+        } else {
+          grid.style.display = 'none';
+        }
+
+        // Provenance
+        document.getElementById('rawProvenance').innerText = JSON.stringify({
+          source_timestamps: data.source_timestamps,
+          retrieved_document_ids: data.retrieved_document_ids,
+          analytics: data.analytics,
+          freshness: data.freshness
+        }, null, 2);
+
+      } catch (err) {
+        alert('Query failed: ' + err);
+      } finally {
+        submitBtn.disabled = false;
+        loader.style.display = 'none';
+        btnText.style.display = 'inline';
+      }
+    }
+
+    async function handleIngest() {
+      const cityInput = document.getElementById('ingestCityInput');
+      const city = cityInput.value.trim();
+      if (!city) return;
+
+      const loader = document.getElementById('ingestLoader');
+      const btnText = document.getElementById('ingestBtnText');
+      const msg = document.getElementById('ingestMsg');
+
+      loader.style.display = 'inline-block';
+      btnText.style.display = 'none';
+      msg.innerText = 'Ingesting from Open-Meteo...';
+
+      try {
+        const res = await fetch(`/ingest/${encodeURIComponent(city)}?past_days=2&forecast_days=1`, {
+          method: 'POST'
+        });
+        const data = await res.json();
+        if (res.ok) {
+          msg.style.color = '#34d399';
+          msg.innerText = `✓ Ingested ${data.documents_indexed || data.records_count} records for ${data.city}!`;
+          cityInput.value = '';
+          loadCities();
+        } else {
+          msg.style.color = '#ef4444';
+          msg.innerText = `Error: ${data.detail || 'Ingestion failed'}`;
+        }
+      } catch (err) {
+        msg.style.color = '#ef4444';
+        msg.innerText = `Error: ${err}`;
+      } finally {
+        loader.style.display = 'none';
+        btnText.style.display = 'inline';
+      }
+    }
+
+    // Load available cities on page load
+    window.addEventListener('DOMContentLoaded', loadCities);
+  </script>
+</body>
+</html>

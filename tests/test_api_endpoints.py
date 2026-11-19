@@ -87,6 +87,13 @@ def client(mock_service):
     app.dependency_overrides.clear()
 
 
+def test_frontend_dashboard_endpoint(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "Weather Metrics RAG" in response.text
+    assert "text/html" in response.headers.get("content-type", "")
+
+
 def test_health_endpoint(client):
     response = client.get("/health")
     assert response.status_code == 200

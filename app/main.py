@@ -10,9 +10,10 @@ import time
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 
+from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from app.api.routes import router as api_router
 from app.config import get_settings
@@ -21,6 +22,7 @@ from app.vectorstore.collection_manager import CollectionManager
 from app.vectorstore.qdrant_client import get_qdrant_client
 
 logger = get_logger("app.main")
+INDEX_HTML_PATH = Path(__file__).resolve().parent / "static" / "index.html"
 
 
 @asynccontextmanager
@@ -78,6 +80,15 @@ def create_app() -> FastAPI:
 
     # Mount API routes
     app.include_router(api_router)
+
+    # Serve interactive Web Frontend
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    async def serve_frontend() -> HTMLResponse:
+        """Serve the interactive Weather Intelligence frontend dashboard."""
+        if INDEX_HTML_PATH.exists():
+            with open(INDEX_HTML_PATH, "r", encoding="utf-8") as f:
+                return HTMLResponse(content=f.read())
+        return HTMLResponse(content="<h1>Weather Metrics RAG API</h1><p>Visit <a href='/docs'>/docs</a></p>")
 
     return app
 
