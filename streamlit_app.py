@@ -1,8 +1,8 @@
 """Weather Intelligence Chatbot - Streamlit UI.
 
 High-End Minimalist Black, Grey, and White Chatbot interface.
-Features KPI highlight callouts, discrete observation timeline chips,
-styled data transparency banners, deterministic Python arithmetic, and grounded RAG.
+Uses native Streamlit chat architecture with custom CSS styling to guarantee
+flawless Markdown tables, KPI callouts, and latency telemetry without HTML parsing bugs.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import streamlit as st
 # Page Setup
 # ------------------------------------------------------------------------------
 st.set_page_config(
-    page_title="Weather AI",
+    page_title="Weather Intelligence AI",
     page_icon="☁",
     layout="centered",
     initial_sidebar_state="collapsed",
@@ -27,13 +27,13 @@ st.set_page_config(
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
 
 # ------------------------------------------------------------------------------
-# Premium Black, Grey & White Monochrome Styling
+# Strict Black, Grey & White Monochrome Styling
 # ------------------------------------------------------------------------------
 CUSTOM_CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
 
-/* Global Reset & Theme */
+/* Global Reset */
 html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"], .main, .block-container, section[data-testid="stMain"] {
     background-color: #000000 !important;
     color: #EDEDED !important;
@@ -41,107 +41,98 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stApp"], .main, .b
     -webkit-font-smoothing: antialiased !important;
 }
 
-/* Hide Default Chrome */
+/* Hide Streamlit Header, Footer, Menu */
 header[data-testid="stHeader"], #MainMenu, footer, [data-testid="stToolbar"],
 [data-testid="stDecoration"], [data-testid="stStatusWidget"], .stDeployButton,
 div[data-testid="stSidebarCollapsedControl"], section[data-testid="stSidebar"] {
     display: none !important;
 }
 
-/* Centered Container */
+/* Page Layout */
 .block-container {
-    max-width: 840px !important;
-    padding-top: 2rem !important;
-    padding-bottom: 6.5rem !important;
+    max-width: 820px !important;
+    padding-top: 1.8rem !important;
+    padding-bottom: 7rem !important;
 }
 
-/* Chat Input Bar */
-[data-testid="stChatInput"] {
-    background-color: rgba(0, 0, 0, 0.95) !important;
-    border-top: 1px solid #1A1A1F !important;
-    backdrop-filter: blur(12px) !important;
-    padding-top: 12px !important;
-    padding-bottom: 12px !important;
+/* Streamlit Chat Messages */
+[data-testid="stChatMessage"] {
+    background-color: transparent !important;
+    padding: 1rem 0 !important;
+    border-bottom: 1px solid #141418 !important;
 }
-[data-testid="stChatInput"] textarea {
-    background-color: #0C0C0F !important;
-    border: 1px solid #24242A !important;
+
+/* User Message Specific Styling */
+div[data-testid="stChatMessage"]:has(div[data-testid="chatAvatarIcon-user"]) {
+    background-color: transparent !important;
+}
+div[data-testid="stChatMessage"]:has(div[data-testid="chatAvatarIcon-user"]) [data-testid="stChatMessageContent"] {
+    background-color: #141418 !important;
+    border: 1px solid #27272E !important;
+    border-radius: 14px 14px 4px 14px !important;
+    padding: 12px 18px !important;
     color: #FFFFFF !important;
+    font-size: 0.96rem !important;
+    max-width: 85% !important;
+    margin-left: auto !important;
+}
+
+/* Assistant Message Specific Styling */
+div[data-testid="stChatMessage"]:has(div[data-testid="chatAvatarIcon-assistant"]) [data-testid="stChatMessageContent"] {
+    background-color: #0A0A0D !important;
+    border: 1px solid #1F1F24 !important;
     border-radius: 14px !important;
-    font-size: 0.94rem !important;
-    padding: 13px 18px !important;
-    transition: all 0.2s ease !important;
-}
-[data-testid="stChatInput"] textarea:focus {
-    border-color: #52525B !important;
-    box-shadow: 0 0 0 1px #52525B !important;
-    background-color: #101014 !important;
-}
-[data-testid="stChatInput"] button {
-    color: #000000 !important;
-    background-color: #FFFFFF !important;
-    border-radius: 9px !important;
+    padding: 18px 22px !important;
+    color: #EDEDED !important;
+    font-size: 0.95rem !important;
+    line-height: 1.65 !important;
 }
 
-/* User Message Styling (Right Aligned) */
-.user-msg-row {
-    display: flex;
-    justify-content: flex-end;
-    margin-bottom: 1.4rem;
+/* Markdown Tables Inside Assistant Messages */
+table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+    margin: 14px 0 !important;
+    background-color: #0E0E12 !important;
+    border: 1px solid #222228 !important;
+    border-radius: 8px !important;
+    overflow: hidden !important;
 }
-.user-bubble {
-    background-color: #141418;
-    border: 1px solid #27272E;
-    border-radius: 16px 16px 4px 16px;
-    padding: 13px 18px;
-    max-width: 82%;
-    color: #FFFFFF;
-    font-size: 0.96rem;
-    line-height: 1.5;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+th {
+    background-color: #17171C !important;
+    color: #FFFFFF !important;
+    font-weight: 600 !important;
+    font-size: 0.84rem !important;
+    text-transform: uppercase !important;
+    letter-spacing: 0.04em !important;
+    padding: 10px 14px !important;
+    border: 1px solid #24242C !important;
+    text-align: left !important;
+}
+td {
+    padding: 10px 14px !important;
+    border: 1px solid #1E1E24 !important;
+    color: #D4D4D8 !important;
+    font-size: 0.9rem !important;
+    font-family: 'JetBrains Mono', monospace !important;
+}
+tr:hover td {
+    background-color: #131318 !important;
 }
 
-/* Assistant Message Card */
-.assistant-card {
-    background-color: #0A0A0D;
-    border: 1px solid #1E1E24;
-    border-radius: 16px;
-    padding: 22px 24px;
-    margin-bottom: 1.6rem;
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.35);
+/* Unordered Lists */
+ul {
+    padding-left: 1.2rem !important;
+    margin-top: 8px !important;
+    margin-bottom: 12px !important;
 }
-
-/* Assistant Header */
-.assistant-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 16px;
-    padding-bottom: 12px;
-    border-bottom: 1px solid #17171C;
+li {
+    margin-bottom: 6px !important;
+    color: #D4D4D8 !important;
+    line-height: 1.6 !important;
 }
-.agent-title-group {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-.agent-avatar {
-    width: 24px;
-    height: 24px;
-    background-color: #18181C;
-    border: 1px solid #2C2C34;
-    border-radius: 6px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 0.75rem;
-    color: #FFFFFF;
-}
-.agent-name {
-    font-weight: 600;
-    font-size: 0.88rem;
-    color: #FFFFFF;
-    letter-spacing: -0.01em;
+li strong {
+    color: #FFFFFF !important;
 }
 
 /* Badges */
@@ -177,8 +168,8 @@ div[data-testid="stSidebarCollapsedControl"], section[data-testid="stSidebar"] {
     background: linear-gradient(180deg, #121216 0%, #0E0E12 100%);
     border: 1px solid #24242C;
     border-radius: 12px;
-    padding: 16px 20px;
-    margin: 14px 0 16px 0;
+    padding: 14px 18px;
+    margin: 10px 0 16px 0;
 }
 .kpi-label {
     font-size: 0.72rem;
@@ -195,7 +186,7 @@ div[data-testid="stSidebarCollapsedControl"], section[data-testid="stSidebar"] {
 }
 .kpi-number {
     font-family: 'JetBrains Mono', monospace;
-    font-size: 2.2rem;
+    font-size: 2.1rem;
     font-weight: 700;
     color: #FFFFFF;
     letter-spacing: -0.03em;
@@ -203,37 +194,26 @@ div[data-testid="stSidebarCollapsedControl"], section[data-testid="stSidebar"] {
 }
 .kpi-unit {
     font-family: 'JetBrains Mono', monospace;
-    font-size: 1.25rem;
+    font-size: 1.2rem;
     font-weight: 500;
     color: #A1A1AA;
 }
 .kpi-subtext {
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     color: #71717A;
     margin-top: 2px;
 }
 
-/* Text & Body Content */
-.assistant-body {
-    font-size: 0.96rem;
-    line-height: 1.65;
-    color: #E4E4E7;
-    margin-bottom: 12px;
-}
-.assistant-body p {
-    margin-bottom: 8px;
-}
-
 /* Notice / Callout Box */
 .callout-box {
-    background-color: #100D09;
+    background-color: #120E09;
     border-left: 3px solid #D97706;
     border-top: 1px solid #241A0E;
     border-right: 1px solid #241A0E;
     border-bottom: 1px solid #241A0E;
     border-radius: 0 8px 8px 0;
-    padding: 12px 16px;
-    margin: 14px 0 10px 0;
+    padding: 11px 15px;
+    margin: 14px 0 12px 0;
 }
 .callout-title {
     font-size: 0.72rem;
@@ -247,7 +227,7 @@ div[data-testid="stSidebarCollapsedControl"], section[data-testid="stSidebar"] {
     margin-bottom: 4px;
 }
 .callout-content {
-    font-size: 0.84rem;
+    font-size: 0.83rem;
     color: #D4D4D8;
     line-height: 1.5;
 }
@@ -258,8 +238,8 @@ div[data-testid="stSidebarCollapsedControl"], section[data-testid="stSidebar"] {
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    margin-top: 14px;
-    padding-top: 12px;
+    margin-top: 12px;
+    padding-top: 10px;
     border-top: 1px solid #16161B;
 }
 .timeline-title {
@@ -280,20 +260,32 @@ div[data-testid="stSidebarCollapsedControl"], section[data-testid="stSidebar"] {
     color: #A1A1AA;
 }
 
-/* Meta Footer */
-.assistant-footer {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-top: 14px;
-    padding-top: 10px;
-    border-top: 1px solid #141418;
-    font-size: 0.74rem;
-    color: #52525B;
-    font-family: 'JetBrains Mono', monospace;
+/* Chat Input Bar Pinned to Viewport Bottom */
+[data-testid="stChatInput"] {
+    background-color: rgba(0, 0, 0, 0.95) !important;
+    border-top: 1px solid #1A1A1F !important;
+    backdrop-filter: blur(12px) !important;
+    padding: 12px 0 !important;
+}
+[data-testid="stChatInput"] textarea {
+    background-color: #0C0C0F !important;
+    border: 1px solid #24242A !important;
+    color: #FFFFFF !important;
+    border-radius: 14px !important;
+    font-size: 0.94rem !important;
+    padding: 13px 18px !important;
+}
+[data-testid="stChatInput"] textarea:focus {
+    border-color: #52525B !important;
+    box-shadow: 0 0 0 1px #52525B !important;
+}
+[data-testid="stChatInput"] button {
+    color: #000000 !important;
+    background-color: #FFFFFF !important;
+    border-radius: 8px !important;
 }
 
-/* Starter Prompts */
+/* Starter Prompts Buttons */
 .stButton > button {
     background-color: #0E0E12 !important;
     color: #A1A1AA !important;
@@ -310,7 +302,7 @@ div[data-testid="stSidebarCollapsedControl"], section[data-testid="stSidebar"] {
     color: #FFFFFF !important;
 }
 
-/* Expander */
+/* Expanders */
 div[data-testid="stExpander"] {
     background-color: #070709 !important;
     border: 1px solid #18181E !important;
@@ -379,12 +371,13 @@ def query_rag_backend(question: str, history: List[Dict[str, str]]) -> Dict[str,
 
 
 # ------------------------------------------------------------------------------
-# UI Helpers for Parsing & Formatting Assistant Content
+# Parsing Helpers
 # ------------------------------------------------------------------------------
 def parse_content_and_note(text: str) -> Tuple[str, Optional[str]]:
-    """Separate the main prose answer from the 'Data note:' staleness warning."""
-    # Match 'Data note:' or 'Note:'
-    match = re.search(r"\n*(?:Data note|Note):\s*(.*)", text, re.IGNORECASE | re.DOTALL)
+    """Separate the main prose answer from the 'Data note:' or 'Staleness notice:' note."""
+    match = re.search(
+        r"\n*(?:Data note|Staleness notice|Note):\s*(.*)", text, re.IGNORECASE | re.DOTALL
+    )
     if match:
         main_part = text[: match.start()].strip()
         note_part = match.group(1).strip()
@@ -393,7 +386,7 @@ def parse_content_and_note(text: str) -> Tuple[str, Optional[str]]:
 
 
 def format_timestamp_chips(timestamps: List[str]) -> List[str]:
-    """Convert full UTC ISO timestamps into compact HH:MM chips."""
+    """Convert full UTC ISO timestamps into clean HH:MM UTC chips."""
     chips: List[str] = []
     for ts in timestamps:
         if "T" in ts:
@@ -444,12 +437,12 @@ header_col1, header_col2 = st.columns([5, 1])
 with header_col1:
     st.markdown(
         """
-        <div style='margin-bottom: 1.5rem;'>
+        <div style='margin-bottom: 1.2rem;'>
             <div style='display:flex; align-items:center; gap:8px;'>
                 <span style='font-size:1.4rem; font-weight:700; color:#FFFFFF; letter-spacing:-0.03em;'>Weather Intelligence AI</span>
                 <span class='badge' style='background:#18181B; border:1px solid #2E2E36; color:#A1A1AA;'>RAG + Python Math</span>
             </div>
-            <div style='font-size:0.84rem; color:#71717A; margin-top:3px;'>
+            <div style='font-size:0.835rem; color:#71717A; margin-top:3px;'>
                 Grounded weather retrieval, deterministic analytics, and 20-minute freshness tracking.
             </div>
         </div>
@@ -498,134 +491,114 @@ if not st.session_state.messages and not active_prompt:
 # ------------------------------------------------------------------------------
 for msg in st.session_state.messages:
     if msg["role"] == "user":
-        st.markdown(
-            f"""
-            <div class='user-msg-row'>
-                <div class='user-bubble'>
-                    {msg["content"]}
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        with st.chat_message("user"):
+            st.write(msg["content"])
     else:
-        details = msg.get("details", {})
-        latency = details.get("latency_ms", 0)
-        freshness = details.get("freshness", {})
-        is_stale = freshness.get("is_stale", False)
-        provenance = details.get("source_timestamps", []) or details.get("provenance_timestamps", [])
-        analytics = details.get("analytics", {})
-        qu = details.get("query_understanding", {})
-        intent = (qu.get("intent") or details.get("intent") or "retrieval").upper()
-
-        # Staleness Badge
-        age_min = freshness.get("age_minutes")
-        if is_stale:
-            staleness_html = (
-                f"<span class='badge badge-stale'>▲ STALE ({int(age_min)}m ago)</span>"
-                if age_min is not None
-                else "<span class='badge badge-stale'>▲ STALE (>20m)</span>"
+        with st.chat_message("assistant", avatar="☁"):
+            details = msg.get("details", {})
+            latency = details.get("latency_ms", 0)
+            freshness = details.get("freshness", {})
+            is_stale = freshness.get("is_stale", False)
+            provenance = details.get("source_timestamps", []) or details.get(
+                "provenance_timestamps", []
             )
-        else:
-            staleness_html = "<span class='badge badge-fresh'>● FRESH (&le;20m)</span>"
+            analytics = details.get("analytics", {})
+            qu = details.get("query_understanding", {})
+            intent = (qu.get("intent") or details.get("intent") or "retrieval").upper()
 
-        # Content parsing: separate main answer from data note
-        raw_text = msg["content"]
-        main_text, data_note = parse_content_and_note(raw_text)
+            # Staleness Badge HTML
+            age_min = freshness.get("age_minutes")
+            if is_stale:
+                staleness_html = (
+                    f"<span class='badge badge-stale'>▲ STALE ({int(age_min)}m ago)</span>"
+                    if age_min is not None
+                    else "<span class='badge badge-stale'>▲ STALE (>20m)</span>"
+                )
+            else:
+                staleness_html = "<span class='badge badge-fresh'>● FRESH (&le;20m)</span>"
 
-        # Check for Hero KPI
-        hero_kpi = extract_hero_kpi(details)
-        hero_kpi_html = ""
-        if hero_kpi:
-            hero_kpi_html = f"""
-            <div class='kpi-hero-box'>
-                <div class='kpi-label'>{hero_kpi['label']}</div>
-                <div class='kpi-value-row'>
-                    <span class='kpi-number'>{hero_kpi['value']}</span>
-                    <span class='kpi-unit'>{hero_kpi['unit']}</span>
-                </div>
-                <div class='kpi-subtext'>{hero_kpi['sub']}</div>
-            </div>
-            """
+            # Top Badge Bar
+            st.markdown(
+                f"""<div style='display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;'>
+                    <span class='badge badge-intent'>{intent}</span>
+                    {staleness_html}
+                </div>""",
+                unsafe_allow_html=True,
+            )
 
-        # Callout note for staleness if present
-        data_note_html = ""
-        if data_note:
-            data_note_html = f"""
-            <div class='callout-box'>
-                <div class='callout-title'>⚠ DATA TRANSPARENCY NOTICE</div>
-                <div class='callout-content'>{data_note}</div>
-            </div>
-            """
+            # Hero KPI if aggregation was computed
+            hero_kpi = extract_hero_kpi(details)
+            if hero_kpi:
+                st.markdown(
+                    f"""<div class='kpi-hero-box'>
+                        <div class='kpi-label'>{hero_kpi['label']}</div>
+                        <div class='kpi-value-row'>
+                            <span class='kpi-number'>{hero_kpi['value']}</span>
+                            <span class='kpi-unit'>{hero_kpi['unit']}</span>
+                        </div>
+                        <div class='kpi-subtext'>{hero_kpi['sub']}</div>
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
 
-        # Timeline chips for timestamps
-        timeline_html = ""
-        if provenance:
-            chip_list = format_timestamp_chips(provenance)
-            chips_rendered = "".join(f"<span class='timeline-chip'>{c}</span>" for c in chip_list[:12])
-            timeline_html = f"""
-            <div class='timeline-section'>
-                <span class='timeline-title'>Observations:</span>
-                {chips_rendered}
-            </div>
-            """
+            # Main text & Data Note Separation
+            main_text, data_note = parse_content_and_note(msg["content"])
 
-        st.markdown(
-            f"""
-            <div class='assistant-card'>
-                <div class='assistant-header'>
-                    <div class='agent-title-group'>
-                        <div class='agent-avatar'>☁</div>
-                        <span class='agent-name'>Weather Intelligence</span>
-                        <span class='badge badge-intent'>{intent}</span>
-                    </div>
-                    <div style='display:flex; align-items:center; gap:8px;'>
-                        {staleness_html}
-                    </div>
-                </div>
+            # Render Main Markdown content (Tables, bold text, bullets)
+            st.markdown(main_text)
 
-                {hero_kpi_html}
+            # Styled Data Note Callout if present
+            if data_note:
+                st.markdown(
+                    f"""<div class='callout-box'>
+                        <div class='callout-title'>⚠ DATA TRANSPARENCY NOTICE</div>
+                        <div class='callout-content'>{data_note}</div>
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
 
-                <div class='assistant-body'>
-                    {main_text}
-                </div>
+            # Observation timeline chips
+            if provenance:
+                chip_list = format_timestamp_chips(provenance)
+                chips_html = "".join(f"<span class='timeline-chip'>{c}</span>" for c in chip_list[:12])
+                st.markdown(
+                    f"""<div class='timeline-section'>
+                        <span class='timeline-title'>Observations:</span>
+                        {chips_html}
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
 
-                {data_note_html}
-                {timeline_html}
+            # Footer
+            st.caption(f"⚡ {latency:.0f} ms • Source: Open-Meteo • Qdrant Vectorstore")
 
-                <div class='assistant-footer'>
-                    <span>Source: Open-Meteo &bull; Qdrant Vectorstore</span>
-                    <span>⚡ {latency:.0f} ms</span>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+            # Technical details expander
+            if analytics or provenance or qu:
+                with st.expander("Inspect Grounding, Arithmetic & Document IDs"):
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        st.markdown("**Deterministic Python Analytics:**")
+                        if analytics:
+                            st.json(analytics)
+                        else:
+                            st.markdown(
+                                "<span style='color:#71717A; font-size:0.8rem;'>Direct observation retrieval (no aggregation required).</span>",
+                                unsafe_allow_html=True,
+                            )
+                    with c2:
+                        st.markdown("**Query Understanding Extraction:**")
+                        st.json(qu)
 
-        # Expander for Deep Technical Grounding
-        if analytics or provenance or qu:
-            with st.expander("Inspect Grounding, Arithmetic & Document IDs"):
-                c1, c2 = st.columns(2)
-                with c1:
-                    st.markdown("**Deterministic Python Analytics:**")
-                    if analytics:
-                        st.json(analytics)
-                    else:
-                        st.markdown("<span style='color:#71717A; font-size:0.8rem;'>Direct observation retrieval (no aggregation required).</span>", unsafe_allow_html=True)
-                with c2:
-                    st.markdown("**Query Understanding Extraction:**")
-                    st.json(qu)
-
-                doc_ids = details.get("retrieved_document_ids", [])
-                if doc_ids:
-                    st.markdown("**Retrieved Qdrant Point UUIDs:**")
-                    st.code("\n".join(doc_ids), language="text")
+                    doc_ids = details.get("retrieved_document_ids", [])
+                    if doc_ids:
+                        st.markdown("**Retrieved Qdrant Point UUIDs:**")
+                        st.code("\n".join(doc_ids), language="text")
 
 
 # ------------------------------------------------------------------------------
 # Chat Input & Query Execution
 # ------------------------------------------------------------------------------
-user_input = st.chat_input("Ask any weather question (e.g. Average humidity in Bengaluru)...")
+user_input = st.chat_input("Ask any weather question (e.g. Compare temperature between Chennai and Mumbai)...")
 prompt_to_run = active_prompt or user_input
 
 if prompt_to_run and prompt_to_run.strip():
