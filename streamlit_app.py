@@ -215,7 +215,7 @@ def auto_ingest_city_if_needed(question: str) -> None:
 
 def query_rag_backend(question: str, history: List[Dict[str, str]]) -> Dict[str, Any]:
     with httpx.Client(timeout=60.0) as client:
-        payload = {"query": question, "conversation_history": history}
+        payload = {"question": question, "query": question, "conversation_history": history}
         resp = client.post(f"{API_BASE_URL}/rag/query", json=payload)
         resp.raise_for_status()
         return resp.json()

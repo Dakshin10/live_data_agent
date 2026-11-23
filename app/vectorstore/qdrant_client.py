@@ -17,9 +17,19 @@ from app.observability.logging import get_logger
 
 logger = get_logger(__name__)
 
+_client_singleton: Optional[QdrantClient] = None
+_client_cache_key: Optional[str] = None
+
 
 class QdrantConnectionError(Exception):
     """Raised when communication with Qdrant fails."""
+
+
+def reset_qdrant_client() -> None:
+    """Reset the cached singleton client (useful for test isolation)."""
+    global _client_singleton, _client_cache_key
+    _client_singleton = None
+    _client_cache_key = None
 
 
 def get_qdrant_client(
@@ -28,30 +38,42 @@ def get_qdrant_client(
     path: Optional[str] = None,
     allow_local_fallback: bool = True,
 ) -> QdrantClient:
-    """Instantiate a QdrantClient.
+    """Instantiate or return the shared singleton QdrantClient.
 
     Priority:
-    1. Explicit `location` (e.g. `":memory:"`).
-    2. Explicit `path` (e.g. `"./qdrant_storage"`).
+    1. Explicit `location` (e.g. `":memory:"`). Fresh client returned (not cached).
+    2. Explicit `path` (e.g. `"./qdrant_storage"`). Cached per path.
     3. Remote Qdrant URL from configuration (`http://localhost:6333`).
        If remote is unreachable and `allow_local_fallback` is True,
        falls back to local embedded disk storage (`qdrant_storage`)
        with a clear operational warning.
+       Reuses the existing client instance to avoid file-lock contention on embedded disk.
     """
-    cfg = settings or get_settings()
+    global _client_singleton, _client_cache_key
 
+    # In-memory mode (used for test isolation): always create fresh instance
     if location == ":memory:":
         logger.info_ctx("Initializing in-memory Qdrant client")
         return QdrantClient(location=":memory:")
+
+    cfg = settings or get_settings()
+    url = cfg.qdrant_url or f"http://{cfg.qdrant_host}:{cfg.qdrant_port}"
+    target_key = f"path:{path}|url:{url}"
+
+    # Return cached singleton if already initialized
+    if _client_singleton is not None and _client_cache_key == target_key:
+        return _client_singleton
 
     if path is not None:
         storage_path = Path(path)
         storage_path.mkdir(parents=True, exist_ok=True)
         logger.info_ctx(f"Initializing embedded disk Qdrant client at {storage_path}")
-        return QdrantClient(path=str(storage_path))
+        client = QdrantClient(path=str(storage_path))
+        _client_singleton = client
+        _client_cache_key = target_key
+        return client
 
     # Connect to remote / Docker Qdrant URL
-    url = cfg.qdrant_url or f"http://{cfg.qdrant_host}:{cfg.qdrant_port}"
     api_key = cfg.qdrant_api_key
 
     try:
@@ -63,6 +85,8 @@ def get_qdrant_client(
         # Verify connectivity via get_collections
         client.get_collections()
         logger.info_ctx(f"Connected to remote Qdrant instance at {url}", url=url)
+        _client_singleton = client
+        _client_cache_key = target_key
         return client
     except Exception as exc:
         if allow_local_fallback:
@@ -74,7 +98,10 @@ def get_qdrant_client(
                 url=url,
                 fallback_path=str(fallback_dir),
             )
-            return QdrantClient(path=str(fallback_dir))
+            client = QdrantClient(path=str(fallback_dir))
+            _client_singleton = client
+            _client_cache_key = target_key
+            return client
         else:
             raise QdrantConnectionError(
                 f"Failed to connect to Qdrant at {url}: {exc}. "

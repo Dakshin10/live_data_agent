@@ -97,11 +97,11 @@ async def query_rag(
     service: WeatherService = Depends(get_weather_service),
 ) -> Dict[str, Any]:
     """Answer natural-language weather inquiries using the grounded RAG pipeline."""
-    question = payload.get("question")
+    question = payload.get("question") or payload.get("query")
     if not question or not str(question).strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Request body must include a non-empty 'question' field.",
+            detail="Request body must include a non-empty 'question' or 'query' field.",
         )
 
     conversation_id = payload.get("conversation_id")
