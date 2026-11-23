@@ -333,29 +333,40 @@ def fetch_available_cities() -> List[str]:
     return []
 
 
-def auto_ingest_city_if_needed(question: str) -> None:
-    """Detect if the user asks about an unindexed city and ingest it automatically."""
-    known_cities = [c.lower() for c in fetch_available_cities()]
+def auto_refresh_city_if_stale(question: str) -> None:
+    """Detect if the user asks about a city, and if it is missing or stale (>20m),
+    automatically fetch and index fresh weather observations from Open-Meteo."""
     matches = re.findall(
-        r"\b(?:in|at|for|about|between|and)\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)\b",
+        r"\b(?:in|at|for|about|between|and|of)\s+([A-Za-z]+(?:\s+[A-Za-z]+)?)\b",
         question,
         re.IGNORECASE,
     )
-    common_stops = {"the", "a", "an", "yesterday", "today", "tomorrow", "last", "past", "next"}
+    common_stops = {"the", "a", "an", "yesterday", "today", "tomorrow", "last", "past", "next", "current"}
 
     for candidate in matches:
         candidate_clean = candidate.strip()
         if candidate_clean.lower() in common_stops or len(candidate_clean) < 3:
             continue
-        if candidate_clean.lower() not in known_cities:
-            try:
-                with httpx.Client(timeout=20.0) as client:
+
+        try:
+            with httpx.Client(timeout=4.0) as client:
+                res = client.get(f"{API_BASE_URL}/weather/current", params={"city": candidate_clean})
+                should_refresh = True
+                if res.status_code == 200:
+                    data = res.json()
+                    freshness = data.get("freshness", {})
+                    # If fresh data within 20 minutes already exists, no need to re-fetch
+                    if freshness.get("has_data") and not freshness.get("is_stale", True):
+                        should_refresh = False
+
+                if should_refresh:
                     client.post(
                         f"{API_BASE_URL}/ingest/{candidate_clean}",
                         params={"past_days": 1, "forecast_days": 1},
+                        timeout=25.0,
                     )
-            except Exception:
-                pass
+        except Exception:
+            pass
 
 
 def query_rag_backend(question: str, history: List[Dict[str, str]]) -> Dict[str, Any]:
@@ -609,8 +620,8 @@ if prompt_to_run and prompt_to_run.strip():
 
     with st.spinner("Analyzing weather observations & computing analytics..."):
         try:
-            # Auto-ingest city if mentioned and not currently indexed
-            auto_ingest_city_if_needed(clean_prompt)
+            # Auto-refresh city from Open-Meteo if missing or stale (>20m)
+            auto_refresh_city_if_stale(clean_prompt)
 
             # Format history
             history = [

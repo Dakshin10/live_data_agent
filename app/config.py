@@ -81,7 +81,7 @@ class Settings:
     )
     periodic_ingest_cities: str = os.getenv(
         "PERIODIC_INGEST_CITIES",
-        "Chennai,Mumbai,Delhi,Bengaluru,Hyderabad,Kolkata",
+        "Chennai,Coimbatore,Mumbai,Delhi,Bengaluru,Hyderabad,Kolkata",
     )
 
     # Server Configuration
