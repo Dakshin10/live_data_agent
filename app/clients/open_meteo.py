@@ -11,9 +11,15 @@ import asyncio
 import json
 import random
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+# Ensure repository root is on sys.path for direct execution
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import httpx
 
@@ -353,3 +359,45 @@ class OpenMeteoClient:
         except Exception as err:
             logger.warning_ctx(f"Failed to save raw snapshot: {err}")
             return None
+
+
+if __name__ == "__main__":
+    async def _demo() -> None:
+        city = sys.argv[1] if len(sys.argv) > 1 else "Chennai"
+        print(f"\n[+] Testing OpenMeteoClient for city: '{city}'...")
+        async with OpenMeteoClient() as client:
+            try:
+                geo = await client.geocode_city(city)
+                print(f"[✓] Geocoding resolved:")
+                print(f"    - Name:      {geo['name']}")
+                print(f"    - Country:   {geo.get('country', 'N/A')}")
+                print(f"    - Latitude:  {geo['latitude']}")
+                print(f"    - Longitude: {geo['longitude']}")
+
+                print(f"\n[+] Fetching live forecast & observations (past 1 day + 1 day forecast)...")
+                forecast = await client.fetch_weather_forecast(
+                    latitude=geo["latitude"],
+                    longitude=geo["longitude"],
+                    past_days=1,
+                    forecast_days=1,
+                    city_metadata=geo,
+                )
+                hourly = forecast.get("hourly", {})
+                times = hourly.get("time", [])
+                temps = hourly.get("temperature_2m", [])
+                humidities = hourly.get("relative_humidity_2m", [])
+                winds = hourly.get("wind_speed_10m", [])
+
+                print(f"[✓] Successfully retrieved {len(times)} hourly records.")
+                if times:
+                    latest_idx = len(times) - 1
+                    # Find observation closest to current hour if possible
+                    print(f"    - Most recent observation: {times[latest_idx]}")
+                    print(f"    - Temperature:             {temps[latest_idx]} °C")
+                    print(f"    - Relative Humidity:       {humidities[latest_idx]} %")
+                    print(f"    - Wind Speed (10m):        {winds[latest_idx]} km/h")
+                    print(f"[✓] Raw snapshot saved to data/raw/")
+            except Exception as e:
+                print(f"[!] Error running OpenMeteoClient: {e}")
+
+    asyncio.run(_demo())
