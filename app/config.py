@@ -72,6 +72,18 @@ class Settings:
     # Storage Paths
     raw_data_dir: Path = Path(os.getenv("RAW_DATA_DIR", "data/raw"))
 
+    # Periodic Ingestion Scheduler
+    periodic_ingest_enabled: bool = (
+        os.getenv("PERIODIC_INGEST_ENABLED", "true").lower() == "true"
+    )
+    periodic_ingest_interval_minutes: int = int(
+        os.getenv("PERIODIC_INGEST_INTERVAL_MINUTES", "5")
+    )
+    periodic_ingest_cities: str = os.getenv(
+        "PERIODIC_INGEST_CITIES",
+        "Chennai,Mumbai,Delhi,Bengaluru,Hyderabad,Kolkata",
+    )
+
     # Server Configuration
     app_host: str = os.getenv("APP_HOST", "0.0.0.0")
     app_port: int = int(os.getenv("APP_PORT", "8000"))
