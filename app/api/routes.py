@@ -8,9 +8,11 @@ Strictly adheres to the constraint of avoiding custom Pydantic schemas.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 
 from app.clients.open_meteo import CityNotFoundError, OpenMeteoError
 from app.observability.logging import get_logger
@@ -105,10 +107,13 @@ async def query_rag(
         )
 
     conversation_id = payload.get("conversation_id")
+    raw_history = payload.get("conversation_history")
+    history = raw_history if isinstance(raw_history, list) else None
     try:
         return await service.query_rag(
             question=str(question).strip(),
             conversation_id=str(conversation_id) if conversation_id else None,
+            conversation_history=history,
         )
     except Exception as exc:
         logger.error_ctx(f"RAG execution failure: {exc}", error=str(exc))
@@ -116,6 +121,66 @@ async def query_rag(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"An error occurred while processing the RAG query: {exc}",
         )
+
+
+@router.post("/rag/query/stream")
+async def query_rag_stream(
+    request: Request,
+    payload: Dict[str, Any] = Body(...),
+    format: Optional[str] = Query(None, description="Set 'sse' for token+metadata Server-Sent Events"),
+    service: WeatherService = Depends(get_weather_service),
+) -> StreamingResponse:
+    """Stream grounded RAG tokens (plain text or SSE with final metadata event)."""
+    question = payload.get("question") or payload.get("query")
+    if not question or not str(question).strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Request body must include a non-empty 'question' or 'query' field.",
+        )
+
+    conversation_id = payload.get("conversation_id")
+    raw_history = payload.get("conversation_history")
+    history = raw_history if isinstance(raw_history, list) else None
+    use_sse = (format == "sse") or ("text/event-stream" in request.headers.get("accept", ""))
+
+    if use_sse:
+        async def sse_generator():
+            try:
+                async for event in service.astream_rag_events(
+                    question=str(question).strip(),
+                    conversation_id=str(conversation_id) if conversation_id else None,
+                    conversation_history=history,
+                ):
+                    yield f"event: {event['type']}\ndata: {json.dumps(event['data'], default=str)}\n\n"
+            except Exception as exc:
+                logger.error_ctx(f"SSE streaming failure: {exc}", error=str(exc))
+                yield f"event: error\ndata: {json.dumps({'error': str(exc)})}\n\n"
+
+        return StreamingResponse(sse_generator(), media_type="text/event-stream")
+
+    async def token_generator():
+        try:
+            async for chunk in service.astream_rag(
+                question=str(question).strip(),
+                conversation_id=str(conversation_id) if conversation_id else None,
+                conversation_history=history,
+            ):
+                yield chunk
+        except Exception as exc:
+            logger.error_ctx(f"Streaming failure: {exc}", error=str(exc))
+            yield f"\n[Streaming Error: {exc}]"
+
+    return StreamingResponse(token_generator(), media_type="text/plain; charset=utf-8")
+
+
+# ------------------------------------------------------------------------------
+# 4b. LangSmith Observability Status Endpoint
+# ------------------------------------------------------------------------------
+@router.get("/observability/langsmith", status_code=status.HTTP_200_OK)
+async def langsmith_status() -> Dict[str, Any]:
+    """Retrieve active LangSmith tracing and observability configuration."""
+    from app.observability.telemetry import verify_langsmith_tracing
+    return verify_langsmith_tracing()
 
 
 # ------------------------------------------------------------------------------

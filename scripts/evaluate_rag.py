@@ -235,5 +235,57 @@ async def run_evaluation() -> None:
     print(f"Overall Accuracy: {accuracy}%\n")
 
 
+def evaluate_numerical_grounding(run_output: Dict[str, Any]) -> Dict[str, Any]:
+    """LangSmith-compatible evaluator checking deterministic numerical grounding."""
+    analytics = run_output.get("analytics") or {}
+    answer = str(run_output.get("answer", ""))
+    for metric_key in ("average", "minimum", "maximum"):
+        if metric_key in analytics and analytics[metric_key] is not None:
+            expected_num = str(analytics[metric_key])
+            return {
+                "key": "numerical_grounding",
+                "score": 1.0 if expected_num in answer else 0.0,
+                "comment": f"Expected {metric_key}={expected_num} in answer",
+            }
+    return {"key": "numerical_grounding", "score": 1.0, "comment": "No aggregation check needed"}
+
+
+async def run_langsmith_evaluation(dataset_name: str = "weather-metrics-rag-eval") -> None:
+    """Run offline evaluation via LangSmith client when LANGCHAIN_API_KEY is configured."""
+    from langsmith import Client
+
+    client = Client()
+    retriever = setup_evaluation_vectorstore()
+    rag_chain = WeatherRAGChain(retriever=retriever, use_cache=False)
+
+    with open("data/evaluation_dataset.json", "r", encoding="utf-8") as f:
+        cases = json.load(f)
+
+    if not client.has_dataset(dataset_name=dataset_name):
+        dataset = client.create_dataset(dataset_name=dataset_name)
+        for case in cases:
+            client.create_example(
+                inputs={"question": case["question"]},
+                outputs={
+                    "expected_numerical_key": case.get("expected_numerical_key"),
+                    "expect_stale_warning": case.get("expect_stale_warning"),
+                },
+                dataset_id=dataset.id,
+            )
+
+    async def target_fn(inputs: Dict[str, Any]) -> Dict[str, Any]:
+        return await rag_chain.aexecute_query(inputs["question"], bypass_cache=True)
+
+    await client.aevaluate(
+        target_fn,
+        data=dataset_name,
+        evaluators=[lambda run, example: evaluate_numerical_grounding(run.outputs or {})],
+        experiment_prefix="weather-rag-eval",
+    )
+
+
 if __name__ == "__main__":
-    asyncio.run(run_evaluation())
+    if "--langsmith" in sys.argv:
+        asyncio.run(run_langsmith_evaluation())
+    else:
+        asyncio.run(run_evaluation())

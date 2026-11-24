@@ -104,6 +104,27 @@ def resolve_time_window(
         start_dt = ref - timedelta(days=days)
         return int(start_dt.timestamp()), int(ref.timestamp())
 
+    # Matches "last N weeks", "past N weeks", or "this week"
+    match_weeks = re.search(r"(?:last|past)\s+(\d+)\s+weeks?", tw)
+    if match_weeks:
+        weeks = int(match_weeks.group(1))
+        start_dt = ref - timedelta(weeks=weeks)
+        return int(start_dt.timestamp()), int(ref.timestamp())
+
+    if "this week" in tw or "past week" in tw or "last week" in tw:
+        start_dt = ref - timedelta(days=7)
+        return int(start_dt.timestamp()), int(ref.timestamp())
+
+    # Matches explicit ISO date "YYYY-MM-DD"
+    match_iso = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", tw)
+    if match_iso:
+        try:
+            day_dt = datetime.fromisoformat(match_iso.group(1)).replace(tzinfo=timezone.utc)
+            end_dt = day_dt + timedelta(hours=23, minutes=59, seconds=59)
+            return int(day_dt.timestamp()), int(end_dt.timestamp())
+        except ValueError:
+            pass
+
     if "today" in tw:
         start_of_today = ref.replace(hour=0, minute=0, second=0, microsecond=0)
         return int(start_of_today.timestamp()), int(ref.timestamp())
@@ -318,14 +339,21 @@ class QueryUnderstandingChain:
         """Asynchronously understand and parse the user question into structured parameters."""
         history = chat_history or []
 
-        # If LLM is available, run LCEL chain
+        # If LLM is available, run LCEL chain with retries and LangSmith tracing metadata
         if self.llm is not None:
             try:
                 chain = self.prompt | self.llm | JsonOutputParser()
-                raw_extracted = await chain.ainvoke({
-                    "question": question,
-                    "chat_history": history,
-                })
+                if hasattr(chain, "with_retry"):
+                    chain = chain.with_retry(stop_after_attempt=2)
+                run_config = {
+                    "run_name": "QueryUnderstanding",
+                    "tags": ["production", "weather-rag", "query-understanding"],
+                    "metadata": {"history_turns": len(history)},
+                }
+                raw_extracted = await chain.ainvoke(
+                    {"question": question, "chat_history": history},
+                    config=run_config,
+                )
                 logger.info_ctx("Parsed query using Groq LLM", extracted=raw_extracted)
                 return validate_extracted_query(raw_extracted, question, reference_dt)
             except Exception as exc:

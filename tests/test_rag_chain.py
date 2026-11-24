@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessage
 
 from app.chains.answer_generation import AnswerGenerationChain
 from app.chains.query_understanding import QueryUnderstandingChain
-from app.chains.rag_chain import WeatherRAGChain
+from app.chains.rag_chain import WeatherRAGChain, clear_query_cache
 from app.ingestion.document_builder import generate_deterministic_id
 from app.retrieval.retriever import WeatherRetriever
 from app.vectorstore.collection_manager import CollectionManager
@@ -22,6 +22,7 @@ from app.vectorstore.qdrant_client import get_qdrant_client
 @pytest.fixture
 def mock_retriever():
     """In-memory populated retriever fixture with Chennai and Coimbatore observations."""
+    clear_query_cache()
     client = get_qdrant_client(location=":memory:")
     coll_name = "test_rag_chain_obs"
 

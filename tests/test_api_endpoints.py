@@ -217,3 +217,24 @@ def test_ingest_city_endpoint(client, mock_service):
         data = response.json()
         assert data["status"] == "success"
         assert data["city"] == "Bengaluru"
+
+
+def test_langsmith_status_endpoint(client):
+    """Test GET /observability/langsmith status check."""
+    response = client.get("/observability/langsmith")
+    assert response.status_code == 200
+    data = response.json()
+    assert "project" in data
+    assert "endpoint" in data
+    assert "tracing_active" in data
+
+
+def test_rag_query_stream_endpoint(client, mock_service):
+    """Test POST /rag/query/stream returns streaming response chunks."""
+    response = client.post(
+        "/rag/query/stream",
+        json={"question": "What is the temperature in Chennai?"},
+    )
+    assert response.status_code == 200
+    assert "text/plain" in response.headers.get("content-type", "")
+    assert len(response.text) > 0

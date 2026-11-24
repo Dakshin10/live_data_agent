@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from qdrant_client import QdrantClient
+from qdrant_client import AsyncQdrantClient, QdrantClient
 from qdrant_client.http.exceptions import UnexpectedResponse
 
 from app.config import Settings, get_settings
@@ -19,6 +19,8 @@ logger = get_logger(__name__)
 
 _client_singleton: Optional[QdrantClient] = None
 _client_cache_key: Optional[str] = None
+_async_client_singleton: Optional[AsyncQdrantClient] = None
+_async_client_cache_key: Optional[str] = None
 
 
 class QdrantConnectionError(Exception):
@@ -26,10 +28,41 @@ class QdrantConnectionError(Exception):
 
 
 def reset_qdrant_client() -> None:
-    """Reset the cached singleton client (useful for test isolation)."""
-    global _client_singleton, _client_cache_key
+    """Reset the cached singleton clients (useful for test isolation)."""
+    global _client_singleton, _client_cache_key, _async_client_singleton, _async_client_cache_key
     _client_singleton = None
     _client_cache_key = None
+    _async_client_singleton = None
+    _async_client_cache_key = None
+
+
+async def get_async_qdrant_client(
+    settings: Optional[Settings] = None,
+    location: Optional[str] = None,
+) -> Optional[AsyncQdrantClient]:
+    """Return an AsyncQdrantClient for remote Qdrant servers (non-blocking async I/O).
+
+    Returns None when running against local disk embedded storage (which holds a file lock
+    owned by the synchronous QdrantClient).
+    """
+    global _async_client_singleton, _async_client_cache_key
+
+    if location == ":memory:":
+        return AsyncQdrantClient(location=":memory:")
+
+    cfg = settings or get_settings()
+    url = cfg.qdrant_url or f"http://{cfg.qdrant_host}:{cfg.qdrant_port}"
+    if _async_client_singleton is not None and _async_client_cache_key == url:
+        return _async_client_singleton
+
+    try:
+        async_client = AsyncQdrantClient(url=url, api_key=cfg.qdrant_api_key, timeout=5.0)
+        await async_client.get_collections()
+        _async_client_singleton = async_client
+        _async_client_cache_key = url
+        return async_client
+    except Exception:
+        return None
 
 
 def get_qdrant_client(

@@ -59,15 +59,17 @@ def build_time_range_filter(
     start_epoch: Optional[int] = None,
     end_epoch: Optional[int] = None,
     city: Optional[str] = None,
-    document_type: str = "observation",
+    document_type: Optional[str] = "observation",
 ) -> models.Filter:
     """Build a compound Qdrant filter for time window, city, and document type."""
-    must_conditions: List[models.Condition] = [
-        models.FieldCondition(
-            key="document_type",
-            match=models.MatchValue(value=document_type),
+    must_conditions: List[models.Condition] = []
+    if document_type:
+        must_conditions.append(
+            models.FieldCondition(
+                key="document_type",
+                match=models.MatchValue(value=document_type),
+            )
         )
-    ]
 
     # Time range condition
     if start_epoch is not None or end_epoch is not None:
@@ -107,12 +109,16 @@ def build_time_range_filter(
 
 
 def point_to_document(point: Any) -> Document:
-    """Convert a Qdrant point into a LangChain Document."""
+    """Convert a Qdrant point (flat payload or LangChain-nested metadata) into a LangChain Document."""
     payload = getattr(point, "payload", None) or {}
-    point_id = str(getattr(point, "id", payload.get("id", "")))
+    nested_meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+    point_id = str(getattr(point, "id", payload.get("id", nested_meta.get("id", ""))))
     content = payload.get("page_content") or ""
 
-    metadata = dict(payload)
+    metadata = dict(nested_meta)
+    for k, v in payload.items():
+        if k not in ("page_content", "metadata"):
+            metadata[k] = v
     metadata["id"] = point_id
     if hasattr(point, "score") and point.score is not None:
         metadata["retrieval_score"] = float(point.score)

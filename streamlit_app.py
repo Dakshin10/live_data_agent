@@ -7,8 +7,10 @@ flawless Markdown tables, KPI callouts, and latency telemetry without HTML parsi
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -324,7 +326,7 @@ st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 # ------------------------------------------------------------------------------
 def fetch_available_cities() -> List[str]:
     try:
-        with httpx.Client(timeout=4.0) as client:
+        with httpx.Client(timeout=4.0, trust_env=False) as client:
             resp = client.get(f"{API_BASE_URL}/cities")
             if resp.status_code == 200:
                 return resp.json().get("cities", [])
@@ -349,7 +351,7 @@ def auto_refresh_city_if_stale(question: str) -> None:
             continue
 
         try:
-            with httpx.Client(timeout=4.0) as client:
+            with httpx.Client(timeout=4.0, trust_env=False) as client:
                 res = client.get(f"{API_BASE_URL}/weather/current", params={"city": candidate_clean})
                 should_refresh = True
                 if res.status_code == 200:
@@ -369,11 +371,16 @@ def auto_refresh_city_if_stale(question: str) -> None:
             pass
 
 
-def query_rag_backend(question: str, history: List[Dict[str, str]]) -> Dict[str, Any]:
-    with httpx.Client(timeout=60.0) as client:
+def query_rag_backend(
+    question: str,
+    history: List[Dict[str, str]],
+    conversation_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    with httpx.Client(timeout=60.0, trust_env=False) as client:
         payload = {
             "question": question,
             "query": question,
+            "conversation_id": conversation_id,
             "conversation_history": history,
         }
         resp = client.post(f"{API_BASE_URL}/rag/query", json=payload)
@@ -381,9 +388,55 @@ def query_rag_backend(question: str, history: List[Dict[str, str]]) -> Dict[str,
         return resp.json()
 
 
+def stream_rag_sse(
+    question: str,
+    history: List[Dict[str, str]],
+    conversation_id: Optional[str],
+    metadata_out: Dict[str, Any],
+):
+    """Stream tokens AND capture final metadata in a single SSE HTTP request (zero double-calls)."""
+    with httpx.Client(timeout=60.0, trust_env=False) as client:
+        payload = {
+            "question": question,
+            "query": question,
+            "conversation_id": conversation_id,
+            "conversation_history": history,
+        }
+        with client.stream(
+            "POST",
+            f"{API_BASE_URL}/rag/query/stream",
+            params={"format": "sse"},
+            json=payload,
+        ) as response:
+            response.raise_for_status()
+            event_type = "token"
+            for line in response.iter_lines():
+                if not line:
+                    continue
+                if line.startswith("event:"):
+                    event_type = line[6:].strip()
+                elif line.startswith("data:"):
+                    raw_data = line[5:].strip()
+                    if not raw_data:
+                        continue
+                    parsed = json.loads(raw_data)
+                    if event_type == "token":
+                        yield str(parsed)
+                    elif event_type == "metadata" and isinstance(parsed, dict):
+                        metadata_out.update(parsed)
+                    elif event_type == "error":
+                        raise RuntimeError(parsed.get("error", "Streaming error"))
+
+
 # ------------------------------------------------------------------------------
-# Parsing Helpers
+# Parsing & Safe HTML Rendering Helpers
 # ------------------------------------------------------------------------------
+def render_html(html_str: str) -> None:
+    """Render HTML safely in Streamlit without CommonMark markdown code-block indentation bugs."""
+    collapsed = " ".join(line.strip() for line in html_str.strip().splitlines())
+    st.markdown(collapsed, unsafe_allow_html=True)
+
+
 def parse_content_and_note(text: str) -> Tuple[str, Optional[str]]:
     """Separate the main prose answer from the 'Data note:' or 'Staleness notice:' note."""
     match = re.search(
@@ -446,7 +499,7 @@ def extract_hero_kpi(details: Dict[str, Any]) -> Optional[Dict[str, str]]:
 # ------------------------------------------------------------------------------
 header_col1, header_col2 = st.columns([5, 1])
 with header_col1:
-    st.markdown(
+    render_html(
         """
         <div style='margin-bottom: 1.2rem;'>
             <div style='display:flex; align-items:center; gap:8px;'>
@@ -457,8 +510,7 @@ with header_col1:
                 Grounded weather retrieval, deterministic analytics, and 20-minute freshness tracking.
             </div>
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
 with header_col2:
@@ -472,6 +524,8 @@ with header_col2:
 # ------------------------------------------------------------------------------
 if "messages" not in st.session_state:
     st.session_state.messages = []
+if "conversation_id" not in st.session_state:
+    st.session_state.conversation_id = str(uuid.uuid4())
 
 active_prompt = None
 if "pending_prompt" in st.session_state and st.session_state.pending_prompt:
@@ -479,9 +533,8 @@ if "pending_prompt" in st.session_state and st.session_state.pending_prompt:
     st.session_state.pending_prompt = None
 
 if not st.session_state.messages and not active_prompt:
-    st.markdown(
-        "<div style='font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: #52525B; margin-bottom: 8px;'>Suggested Queries</div>",
-        unsafe_allow_html=True,
+    render_html(
+        "<div style='font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: #52525B; margin-bottom: 8px;'>Suggested Queries</div>"
     )
     starters = [
         "What is the latest temperature in Chennai?",
@@ -529,18 +582,17 @@ for msg in st.session_state.messages:
                 staleness_html = "<span class='badge badge-fresh'>● FRESH (&le;20m)</span>"
 
             # Top Badge Bar
-            st.markdown(
+            render_html(
                 f"""<div style='display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;'>
                     <span class='badge badge-intent'>{intent}</span>
                     {staleness_html}
-                </div>""",
-                unsafe_allow_html=True,
+                </div>"""
             )
 
             # Hero KPI if aggregation was computed
             hero_kpi = extract_hero_kpi(details)
             if hero_kpi:
-                st.markdown(
+                render_html(
                     f"""<div class='kpi-hero-box'>
                         <div class='kpi-label'>{hero_kpi['label']}</div>
                         <div class='kpi-value-row'>
@@ -548,8 +600,7 @@ for msg in st.session_state.messages:
                             <span class='kpi-unit'>{hero_kpi['unit']}</span>
                         </div>
                         <div class='kpi-subtext'>{hero_kpi['sub']}</div>
-                    </div>""",
-                    unsafe_allow_html=True,
+                    </div>"""
                 )
 
             # Main text & Data Note Separation
@@ -560,24 +611,22 @@ for msg in st.session_state.messages:
 
             # Styled Data Note Callout if present
             if data_note:
-                st.markdown(
+                render_html(
                     f"""<div class='callout-box'>
                         <div class='callout-title'>⚠ DATA TRANSPARENCY NOTICE</div>
                         <div class='callout-content'>{data_note}</div>
-                    </div>""",
-                    unsafe_allow_html=True,
+                    </div>"""
                 )
 
             # Observation timeline chips
             if provenance:
                 chip_list = format_timestamp_chips(provenance)
                 chips_html = "".join(f"<span class='timeline-chip'>{c}</span>" for c in chip_list[:12])
-                st.markdown(
+                render_html(
                     f"""<div class='timeline-section'>
                         <span class='timeline-title'>Observations:</span>
                         {chips_html}
-                    </div>""",
-                    unsafe_allow_html=True,
+                    </div>"""
                 )
 
             # Footer
@@ -592,9 +641,8 @@ for msg in st.session_state.messages:
                         if analytics:
                             st.json(analytics)
                         else:
-                            st.markdown(
-                                "<span style='color:#71717A; font-size:0.8rem;'>Direct observation retrieval (no aggregation required).</span>",
-                                unsafe_allow_html=True,
+                            render_html(
+                                "<span style='color:#71717A; font-size:0.8rem;'>Direct observation retrieval (no aggregation required).</span>"
                             )
                     with c2:
                         st.markdown("**Query Understanding Extraction:**")
@@ -607,7 +655,7 @@ for msg in st.session_state.messages:
 
 
 # ------------------------------------------------------------------------------
-# Chat Input & Query Execution
+# Chat Input & Real-Time Token Streaming Execution
 # ------------------------------------------------------------------------------
 user_input = st.chat_input("Ask any weather question (e.g. Compare temperature between Chennai and Mumbai)...")
 prompt_to_run = active_prompt or user_input
@@ -618,38 +666,56 @@ if prompt_to_run and prompt_to_run.strip():
     # Append user question
     st.session_state.messages.append({"role": "user", "content": clean_prompt})
 
-    with st.spinner("Analyzing weather observations & computing analytics..."):
-        try:
-            # Auto-refresh city from Open-Meteo if missing or stale (>20m)
+    # Render user bubble immediately
+    with st.chat_message("user"):
+        st.write(clean_prompt)
+
+    try:
+        # Auto-refresh city from Open-Meteo if missing or stale (>20m)
+        with st.spinner("Checking real-time weather observations..."):
             auto_refresh_city_if_stale(clean_prompt)
 
-            # Format history
-            history = [
-                {"role": m["role"], "content": m["content"]}
-                for m in st.session_state.messages[:-1]
-            ]
+        # Format history
+        history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in st.session_state.messages[:-1]
+        ]
 
-            # Query backend
-            response_data = query_rag_backend(clean_prompt, history)
-            answer_text = response_data.get("answer", "No response generated.")
-
-            # Append assistant message
-            st.session_state.messages.append(
-                {
-                    "role": "assistant",
-                    "content": answer_text,
-                    "details": response_data,
-                }
+        # Single-request SSE token + metadata stream
+        response_data: Dict[str, Any] = {}
+        with st.chat_message("assistant", avatar="☁"):
+            streamed_text = st.write_stream(
+                stream_rag_sse(
+                    clean_prompt,
+                    history,
+                    st.session_state.get("conversation_id"),
+                    response_data,
+                )
             )
-            st.rerun()
 
-        except Exception as err:
-            err_msg = f"Error communicating with Weather RAG service: {err}"
-            st.session_state.messages.append(
-                {
-                    "role": "assistant",
-                    "content": err_msg,
-                    "details": {},
-                }
+        if not response_data:
+            response_data = query_rag_backend(
+                clean_prompt, history, st.session_state.get("conversation_id")
             )
-            st.rerun()
+        answer_text = streamed_text or response_data.get("answer", "No response generated.")
+
+        # Persist assistant message with telemetry and metadata
+        st.session_state.messages.append(
+            {
+                "role": "assistant",
+                "content": answer_text,
+                "details": response_data,
+            }
+        )
+        st.rerun()
+
+    except Exception as err:
+        err_msg = f"Error communicating with Weather RAG service: {err}"
+        st.session_state.messages.append(
+            {
+                "role": "assistant",
+                "content": err_msg,
+                "details": {},
+            }
+        )
+        st.rerun()

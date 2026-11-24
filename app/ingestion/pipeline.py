@@ -12,7 +12,10 @@ from langchain_core.documents import Document
 
 from app.clients.open_meteo import CityNotFoundError, OpenMeteoClient, OpenMeteoError
 from app.config import Settings, get_settings
-from app.ingestion.document_builder import build_documents_from_records
+from app.ingestion.document_builder import (
+    build_documents_from_records,
+    build_rollup_documents,
+)
 from app.ingestion.normalizer import normalize_weather_response
 from app.observability.logging import get_logger
 
@@ -27,10 +30,12 @@ class IngestionPipeline:
         client: Optional[OpenMeteoClient] = None,
         settings: Optional[Settings] = None,
         indexer_callback: Optional[Callable[[List[Document]], Any]] = None,
+        rollup_indexer_callback: Optional[Callable[[List[Document]], Any]] = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.client = client or OpenMeteoClient(settings=self.settings)
         self.indexer_callback = indexer_callback
+        self.rollup_indexer_callback = rollup_indexer_callback
 
     async def ingest_city(
         self,
@@ -69,8 +74,9 @@ class IngestionPipeline:
             document_type="observation",
         )
 
-        # 4. Build LangChain Documents
+        # 4. Build LangChain Documents (observations/forecasts + daily summary rollups)
         documents = build_documents_from_records(normalized_records)
+        rollup_documents = build_rollup_documents(normalized_records)
 
         # 5. Index into Vectorstore if indexer callback provided
         indexed_count = 0
@@ -87,6 +93,14 @@ class IngestionPipeline:
                     error=str(exc),
                 )
                 raise
+
+        if self.rollup_indexer_callback is not None and rollup_documents:
+            try:
+                r_res = self.rollup_indexer_callback(rollup_documents)
+                if hasattr(r_res, "__await__"):
+                    await r_res
+            except Exception as exc:
+                logger.warning_ctx(f"Rollup indexing skipped for '{canonical_name}': {exc}")
 
         result: Dict[str, Any] = {
             "city": canonical_name,

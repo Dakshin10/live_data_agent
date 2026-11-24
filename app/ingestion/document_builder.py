@@ -161,3 +161,74 @@ def build_documents_from_records(records: List[Dict[str, Any]]) -> List[Document
                 f"Failed to build document for record at {record.get('recorded_at')}: {exc}"
             )
     return documents
+
+
+def build_rollup_documents(records: List[Dict[str, Any]]) -> List[Document]:
+    """Aggregate normalized observation records into daily summary rollup Documents."""
+    obs_records = [
+        r for r in records
+        if r.get("document_type", "observation") == "observation"
+        and r.get("recorded_at")
+    ]
+    if not obs_records:
+        return []
+
+    by_day: Dict[str, List[Dict[str, Any]]] = {}
+    for rec in obs_records:
+        day_str = str(rec["recorded_at"])[:10]
+        by_day.setdefault(f"{rec['city_key']}:{day_str}", []).append(rec)
+
+    rollups: List[Document] = []
+    for _, day_recs in by_day.items():
+        first = day_recs[0]
+        day_str = str(first["recorded_at"])[:10]
+        city = first.get("city", "Unknown")
+        city_key = first["city_key"]
+        temps = [r["temperature"] for r in day_recs if r.get("temperature") is not None]
+        hums = [r["humidity"] for r in day_recs if r.get("humidity") is not None]
+        rains = [r["rainfall"] for r in day_recs if r.get("rainfall") is not None]
+        winds = [r["wind_speed"] for r in day_recs if r.get("wind_speed") is not None]
+        latest_epoch = max(r["recorded_at_epoch"] for r in day_recs)
+
+        avg_t = round(sum(temps) / len(temps), 2) if temps else None
+        min_t = round(min(temps), 2) if temps else None
+        max_t = round(max(temps), 2) if temps else None
+        avg_h = round(sum(hums) / len(hums), 2) if hums else None
+        total_r = round(sum(rains), 2) if rains else None
+        max_w = round(max(winds), 2) if winds else None
+
+        doc_id = generate_deterministic_id(city_key, latest_epoch, "hourly_rollup")
+        summary_parts = [f"Daily weather rollup for {city} on {day_str} ({len(day_recs)} hourly observations)."]
+        if avg_t is not None:
+            summary_parts.append(f"Temperature avg {avg_t}°C (min {min_t}°C, max {max_t}°C).")
+        if avg_h is not None:
+            summary_parts.append(f"Average humidity {avg_h}%.")
+        if total_r is not None:
+            summary_parts.append(f"Total rainfall {total_r} mm.")
+        if max_w is not None:
+            summary_parts.append(f"Peak wind speed {max_w} km/h.")
+
+        metadata: Dict[str, Any] = {
+            "id": doc_id,
+            "city": city,
+            "city_key": city_key,
+            "country": first.get("country"),
+            "date_utc": day_str,
+            "recorded_at": f"{day_str}T23:59:59Z",
+            "recorded_at_epoch": latest_epoch,
+            "ingested_at": first.get("ingested_at"),
+            "ingested_at_epoch": first.get("ingested_at_epoch"),
+            "observation_count": len(day_recs),
+            "temperature": avg_t,
+            "temperature_min": min_t,
+            "temperature_max": max_t,
+            "humidity": avg_h,
+            "rainfall": total_r,
+            "wind_speed": max_w,
+            "source": first.get("source", "Open-Meteo"),
+            "source_type": first.get("source_type", "numerical_weather_prediction"),
+            "document_type": "hourly_rollup",
+        }
+        rollups.append(Document(page_content=" ".join(summary_parts), metadata=metadata, id=doc_id))
+
+    return rollups

@@ -42,6 +42,15 @@ class Settings:
     qdrant_collection_hourly: str = os.getenv(
         "QDRANT_COLLECTION_HOURLY", "weather_hourly_rollups"
     )
+    qdrant_collection_chat_history: str = os.getenv(
+        "QDRANT_COLLECTION_CHAT_HISTORY", "weather_chat_history"
+    )
+    qdrant_collection_semantic_cache: str = os.getenv(
+        "QDRANT_COLLECTION_SEMANTIC_CACHE", "weather_semantic_cache"
+    )
+    qdrant_enable_quantization: bool = (
+        os.getenv("QDRANT_ENABLE_QUANTIZATION", "true").lower() == "true"
+    )
 
     # Open-Meteo Endpoints
     open_meteo_forecast_url: str = os.getenv(
@@ -64,9 +73,16 @@ class Settings:
     # Observability & LangSmith
     langchain_tracing_v2: bool = (
         os.getenv("LANGCHAIN_TRACING_V2", "false").lower() == "true"
+        or os.getenv("LANGSMITH_TRACING", "false").lower() == "true"
     )
-    langchain_api_key: Optional[str] = os.getenv("LANGCHAIN_API_KEY")
-    langchain_project: str = os.getenv("LANGCHAIN_PROJECT", "weather-metrics-rag")
+    langchain_api_key: Optional[str] = os.getenv("LANGCHAIN_API_KEY") or os.getenv("LANGSMITH_API_KEY")
+    langsmith_agent_id: Optional[str] = os.getenv("LANGSMITH_AGENT_ID", "live-data-agent-weather")
+    langsmith_agent_environment: str = os.getenv("LANGSMITH_AGENT_ENVIRONMENT", "local")
+    langchain_project: Optional[str] = os.getenv("LANGCHAIN_PROJECT") or os.getenv("LANGSMITH_PROJECT")
+    langchain_endpoint: str = os.getenv(
+        "LANGCHAIN_ENDPOINT",
+        os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"),
+    )
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
 
     # Storage Paths

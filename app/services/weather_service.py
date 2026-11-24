@@ -109,12 +109,42 @@ class WeatherService:
         self,
         question: str,
         conversation_id: Optional[str] = None,
+        conversation_history: Optional[List[Dict[str, str]]] = None,
     ) -> Dict[str, Any]:
         """Execute natural language weather RAG query."""
         return await self.rag_chain.aexecute_query(
             question=question,
             conversation_id=conversation_id,
+            raw_history=conversation_history,
         )
+
+    async def astream_rag(
+        self,
+        question: str,
+        conversation_id: Optional[str] = None,
+        conversation_history: Optional[List[Dict[str, str]]] = None,
+    ):
+        """Stream weather RAG response plain-text tokens."""
+        async for chunk in self.rag_chain.astream_query(
+            question=question,
+            conversation_id=conversation_id,
+            raw_history=conversation_history,
+        ):
+            yield chunk
+
+    async def astream_rag_events(
+        self,
+        question: str,
+        conversation_id: Optional[str] = None,
+        conversation_history: Optional[List[Dict[str, str]]] = None,
+    ):
+        """Stream structured weather RAG token + metadata events for SSE."""
+        async for event in self.rag_chain.astream_events(
+            question=question,
+            conversation_id=conversation_id,
+            raw_history=conversation_history,
+        ):
+            yield event
 
     async def ingest_city(
         self,
@@ -122,7 +152,7 @@ class WeatherService:
         past_days: int = 2,
         forecast_days: int = 1,
     ) -> Dict[str, Any]:
-        """Trigger ingestion of weather data from Open-Meteo into Qdrant."""
+        """Trigger ingestion of weather data from Open-Meteo into Qdrant (observations + rollups)."""
         self.collection_manager.initialize_standard_collections(recreate=False)
 
         async with OpenMeteoClient(settings=self.settings) as client:
@@ -130,6 +160,9 @@ class WeatherService:
                 client=client,
                 settings=self.settings,
                 indexer_callback=self.indexer.upsert_documents,
+                rollup_indexer_callback=lambda docs: self.indexer.upsert_documents(
+                    docs, collection_name=self.settings.qdrant_collection_hourly
+                ),
             )
             result = await pipeline.ingest_city(
                 city_name=city,
@@ -147,26 +180,11 @@ class WeatherService:
 
     async def list_available_cities(self) -> Dict[str, Any]:
         """List distinct cities currently indexed in the vector database."""
-        try:
-            records, _ = self.qdrant_client.scroll(
-                collection_name=self.settings.qdrant_collection_observations,
-                limit=500,
-                with_payload=True,
-                with_vectors=False,
-            )
-            cities: List[str] = []
-            for r in records:
-                c = (r.payload or {}).get("city")
-                if c and c not in cities:
-                    cities.append(c)
-
-            return {
-                "count": len(cities),
-                "cities": sorted(cities),
-            }
-        except Exception as exc:
-            logger.warning_ctx(f"Could not scan Qdrant cities: {exc}")
-            return {"count": 0, "cities": []}
+        cities = self.retriever.get_indexed_cities()
+        return {
+            "count": len(cities),
+            "cities": cities,
+        }
 
     async def compare_analytics(
         self,

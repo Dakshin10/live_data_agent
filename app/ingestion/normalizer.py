@@ -125,13 +125,17 @@ def normalize_weather_response(
     raw_response: Dict[str, Any],
     city_metadata: Dict[str, Any],
     document_type: str = "observation",
+    classify_forecasts: bool = True,
 ) -> List[Dict[str, Any]]:
     """Normalize raw Open-Meteo response into a list of standardized record dictionaries.
 
     Parameters:
     - raw_response: The dictionary returned by Open-Meteo forecast or archive endpoint.
     - city_metadata: Dictionary with canonical city, country, lat, lon from geocoding.
-    - document_type: "observation" or "hourly_rollup".
+    - document_type: Default document type ("observation" or "hourly_rollup").
+    - classify_forecasts: When True and document_type is "observation", future timestamps
+      (`recorded_at_epoch > ingested_at_epoch`) are tagged as "forecast" so they never
+      masquerade as current observations.
 
     Returns:
     - List of validated, flat observation dictionaries.
@@ -202,6 +206,14 @@ def normalize_weather_response(
             except (ValueError, TypeError):
                 valid_code = None
 
+        effective_doc_type = document_type
+        if (
+            classify_forecasts
+            and document_type == "observation"
+            and recorded_at_epoch > ingested_at_epoch
+        ):
+            effective_doc_type = "forecast"
+
         record: Dict[str, Any] = {
             "city": city_name,
             "city_key": city_key,
@@ -226,7 +238,7 @@ def normalize_weather_response(
             "pressure": validate_metric_range("pressure", pressures[i]),
             "source": "Open-Meteo",
             "source_type": "numerical_weather_prediction",
-            "document_type": document_type,
+            "document_type": effective_doc_type,
         }
         normalized_records.append(record)
 

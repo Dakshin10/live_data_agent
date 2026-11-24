@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from app.api.routes import router as api_router
 from app.config import Settings, get_settings
 from app.observability.logging import get_logger, setup_logging
+from app.observability.telemetry import verify_langsmith_tracing
 from app.vectorstore.collection_manager import CollectionManager
 from app.vectorstore.qdrant_client import get_qdrant_client
 
@@ -54,6 +55,9 @@ async def _periodic_ingestion_loop(settings: Settings) -> None:
                     client=meteo_client,
                     settings=settings,
                     indexer_callback=indexer.upsert_documents,
+                    rollup_indexer_callback=lambda docs: indexer.upsert_documents(
+                        docs, collection_name=settings.qdrant_collection_hourly
+                    ),
                 )
                 for city in cities:
                     try:
@@ -82,6 +86,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     settings = get_settings()
     setup_logging(log_level=settings.log_level)
     logger.info_ctx("Starting Weather Metrics RAG System API", app_port=settings.app_port)
+
+    # Initialize LangSmith tracing telemetry
+    verify_langsmith_tracing(settings)
 
     # Initialize Qdrant standard collections if possible
     try:
