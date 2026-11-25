@@ -30,6 +30,7 @@ from app.analytics.comparisons import (
 from app.analytics.freshness import validate_freshness
 from app.chains.answer_generation import AnswerGenerationChain
 from app.chains.cache import clear_query_cache, get_query_cache
+from app.chains.guardrails import WeatherGuardrailChain
 from app.chains.memory import append_turn_to_history, build_chat_history
 from app.chains.query_understanding import QueryUnderstandingChain
 from app.config import Settings, get_settings
@@ -85,6 +86,7 @@ class WeatherRAGChain:
         self.answer_chain = answer_chain or AnswerGenerationChain(settings=self.settings)
         self.use_cache = use_cache
         self.auto_ingest_callback = auto_ingest_callback
+        self.guardrails = WeatherGuardrailChain()
         self._analytics_runnable = RunnableLambda(_compute_analytics_sync).with_config(
             {"run_name": "DeterministicPythonAnalytics"}
         )
@@ -95,6 +97,37 @@ class WeatherRAGChain:
                 requested_end_epoch=p.get("end_epoch"),
             )
         ).with_config({"run_name": "FreshnessValidation"})
+
+    def _build_guardrail_response(
+        self,
+        guardrail_res: Dict[str, Any],
+        start_time: float,
+    ) -> Dict[str, Any]:
+        latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
+        reason = guardrail_res.get("reason") or "Blocked by safety guardrails."
+        return {
+            "answer": guardrail_res.get("refusal_message") or reason,
+            "city": None,
+            "metric": None,
+            "intent": "blocked",
+            "query_understanding": {},
+            "source_timestamps": [],
+            "retrieved_document_ids": [],
+            "analytics": {},
+            "freshness": {
+                "has_data": False,
+                "is_stale": False,
+                "warnings": [reason],
+            },
+            "guardrail": {
+                "blocked": True,
+                "category": guardrail_res.get("category"),
+                "reason": reason,
+            },
+            "warnings": [reason],
+            "latency_ms": latency_ms,
+            "cached": False,
+        }
 
     def _build_empty_response(
         self,
@@ -282,6 +315,12 @@ class WeatherRAGChain:
             else build_chat_history(conversation_id=conversation_id, raw_history=raw_history)
         )
 
+        # 0. Input Guardrail (prompt injection, code-gen hijacking, off-topic rejection)
+        guard_in = await self.guardrails.acheck_input(question=clean_q, chat_history=history)
+        if not guard_in.get("allowed", True):
+            return self._build_guardrail_response(guard_in, start_time)
+        clean_q = guard_in.get("sanitized_question", clean_q)
+
         cache = get_query_cache()
         coll_name = getattr(self.retriever, "collection_name", "default")
         cache_key = cache.make_key(
@@ -310,7 +349,7 @@ class WeatherRAGChain:
             return self._build_empty_response(ctx["parsed"], clean_q, start_time)
 
         answer = await self.answer_chain.agenerate_answer(
-            question=question,
+            question=clean_q,
             context_documents=ctx["documents"],
             analytics=ctx["analytics"],
             freshness=ctx["freshness"],
@@ -319,7 +358,16 @@ class WeatherRAGChain:
             chat_history=history,
         )
 
+        # Output Guardrail (prevents code blocks or leaked system prompt/secrets)
+        guard_out = await self.guardrails.acheck_output(answer)
+        answer = guard_out["answer"]
+
         response = self._assemble_response(answer, ctx, start_time)
+        if not guard_out.get("allowed", True):
+            response["guardrail"] = {"blocked": True, "category": guard_out.get("category")}
+            response["warnings"] = list(response.get("warnings", [])) + ["Output sanitized by guardrails."]
+            return response
+
         append_turn_to_history(conversation_id, clean_q, answer)
 
         if self.use_cache and not bypass_cache:
@@ -350,6 +398,15 @@ class WeatherRAGChain:
             if chat_history is not None
             else build_chat_history(conversation_id=conversation_id, raw_history=raw_history)
         )
+
+        # 0. Input Guardrail (prompt injection, code-gen hijacking, off-topic rejection)
+        guard_in = await self.guardrails.acheck_input(question=clean_q, chat_history=history)
+        if not guard_in.get("allowed", True):
+            res = self._build_guardrail_response(guard_in, start_time)
+            yield {"type": "token", "data": res["answer"] or ""}
+            yield {"type": "metadata", "data": res}
+            return
+        clean_q = guard_in.get("sanitized_question", clean_q)
 
         cache = get_query_cache()
         coll_name = getattr(self.retriever, "collection_name", "default")
@@ -393,6 +450,15 @@ class WeatherRAGChain:
             yield {"type": "token", "data": chunk}
 
         full_answer = "".join(collected_chunks).strip()
+        guard_out = await self.guardrails.acheck_output(full_answer)
+        if not guard_out.get("allowed", True):
+            full_answer = guard_out["answer"]
+            yield {"type": "token", "data": f"\n\n[Guardrail Notice]: {full_answer}"}
+            response = self._assemble_response(full_answer, ctx, start_time)
+            response["guardrail"] = {"blocked": True, "category": guard_out.get("category")}
+            yield {"type": "metadata", "data": response}
+            return
+
         response = self._assemble_response(full_answer, ctx, start_time)
         append_turn_to_history(conversation_id, clean_q, full_answer)
 

@@ -1,8 +1,6 @@
 """Application Configuration Module.
 
-Loads configuration from environment variables and .env file with
-production-grade validation and sensible defaults.
-Does not introduce custom Pydantic BaseModel schemas.
+Loads configuration from environment variables and .env file 
 """
 
 from __future__ import annotations

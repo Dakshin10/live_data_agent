@@ -571,11 +571,14 @@ for msg in st.session_state.messages:
             intent = (qu.get("intent") or details.get("intent") or "retrieval").upper()
 
             # Staleness Badge HTML
+            guardrail_info = details.get("guardrail", {})
             has_data = freshness.get("has_data", True) and bool(
                 details.get("retrieved_document_ids") or provenance or details.get("reading")
             )
             age_min = freshness.get("age_minutes")
-            if not has_data:
+            if guardrail_info.get("blocked") or intent == "BLOCKED":
+                staleness_html = "<span class='badge badge-stale'>GUARDRAIL BLOCKED</span>"
+            elif not has_data:
                 staleness_html = "<span class='badge' style='background:#27272A; color:#A1A1AA;'>NO OBSERVATIONS</span>"
             elif is_stale:
                 staleness_html = (
