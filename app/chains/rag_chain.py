@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from langchain_core.messages import BaseMessage
 from langchain_core.runnables import RunnableLambda
@@ -76,6 +76,7 @@ class WeatherRAGChain:
         answer_chain: Optional[AnswerGenerationChain] = None,
         settings: Optional[Settings] = None,
         use_cache: bool = True,
+        auto_ingest_callback: Optional[Callable[..., Awaitable[Any]]] = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.retriever = retriever or WeatherRetriever(settings=self.settings)
@@ -83,6 +84,7 @@ class WeatherRAGChain:
         self.query_chain = query_chain or QueryUnderstandingChain(settings=self.settings)
         self.answer_chain = answer_chain or AnswerGenerationChain(settings=self.settings)
         self.use_cache = use_cache
+        self.auto_ingest_callback = auto_ingest_callback
         self._analytics_runnable = RunnableLambda(_compute_analytics_sync).with_config(
             {"run_name": "DeterministicPythonAnalytics"}
         )
@@ -172,6 +174,29 @@ class WeatherRAGChain:
         )
         documents = retrieval_res.get("documents", [])
         partitioned = retrieval_res.get("partitioned_documents", {})
+
+        # Self-healing on-demand auto-ingestion if vectorstore has no records for the query city
+        if not documents and self.auto_ingest_callback:
+            cities_to_ingest = [
+                c for c in ([parsed.get("city")] + (parsed.get("cities") or []) + [parsed.get("comparison_city")])
+                if c
+            ]
+            unique_targets = list(dict.fromkeys(cities_to_ingest))
+            if unique_targets:
+                logger.info_ctx(
+                    f"No records found for {unique_targets}; triggering on-demand live weather ingestion",
+                    cities=unique_targets,
+                )
+                try:
+                    for target_city in unique_targets:
+                        await self.auto_ingest_callback(city=target_city)
+                    retrieval_res = await asyncio.to_thread(
+                        self.router.route_and_retrieve, parsed_query=parsed
+                    )
+                    documents = retrieval_res.get("documents", [])
+                    partitioned = retrieval_res.get("partitioned_documents", {})
+                except Exception as ingest_exc:
+                    logger.warning_ctx(f"On-demand live ingestion failed: {ingest_exc}", error=str(ingest_exc))
 
         if not documents:
             return {"status": "empty", "parsed": parsed}

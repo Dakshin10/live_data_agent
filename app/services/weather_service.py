@@ -45,11 +45,24 @@ class WeatherService:
         self.collection_manager = CollectionManager(client=self.qdrant_client, settings=self.settings)
         self.indexer = QdrantWeatherIndexer(client=self.qdrant_client, settings=self.settings)
         self.retriever = retriever or WeatherRetriever(client=self.qdrant_client, settings=self.settings)
-        self.rag_chain = rag_chain or WeatherRAGChain(retriever=self.retriever, settings=self.settings)
+        self.rag_chain = rag_chain or WeatherRAGChain(
+            retriever=self.retriever,
+            settings=self.settings,
+            auto_ingest_callback=self.ingest_city,
+        )
 
     async def get_current_weather(self, city: str) -> Dict[str, Any]:
         """Retrieve current/latest weather reading for a city."""
         doc = self.retriever.get_latest_reading(city=city)
+        if not doc:
+            # Auto-ingest fallback if city has not been loaded into Qdrant yet
+            try:
+                logger.info_ctx(f"No current reading for '{city}'; attempting on-demand ingestion", city=city)
+                await self.ingest_city(city=city, past_days=1, forecast_days=1)
+                doc = self.retriever.get_latest_reading(city=city)
+            except Exception as exc:
+                logger.warning_ctx(f"Auto-ingest fallback failed for '{city}': {exc}", error=str(exc))
+
         if not doc:
             freshness = validate_freshness([])
             return format_weather_response(city=city, reading=None, freshness=freshness)
