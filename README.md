@@ -1,290 +1,348 @@
-# Weather Metrics RAG System
+![Weather Metrics RAG System Banner](assets/banner.svg)
 
-A production-grade, modular Retrieval-Augmented Generation (RAG) weather intelligence platform built with **Python 3.12**, **LangChain**, **Qdrant**, and **Groq**. 
 
-The system retrieves structured meteorological observations from Open-Meteo, performs **strictly deterministic numerical calculations in Python** (never delegated to the LLM), and generates factual, grounded answers using an LLM while enforcing strict temporal provenance and a **20-minute data staleness rule**.
+A production-grade, modular Retrieval-Augmented Generation (RAG) meteorological intelligence platform built with **Python 3.12**, **LangChain**, **Qdrant**, **Groq**, **FastAPI**, and **Streamlit**.
 
----
-
-## 1. System Architecture
-
-The platform is split into two decoupled pipelines:
-
-### A. Data Ingestion Pipeline
-```mermaid
-flowchart TD
-    A[Open-Meteo API] --> B[Async HTTPX Client with Backoff]
-    B --> C[City Geocoding API]
-    C --> D[Hourly Weather Retrieval in UTC]
-    D --> E[Raw Response JSON Snapshot]
-    D --> F[Deterministic Normalization & Bounds Validation]
-    F --> G[LangChain Document Builder with UUIDv5 Deterministic IDs]
-    G --> H[HuggingFace BAAI/bge-small-en-v1.5 Embeddings]
-    H --> I[Qdrant Vector Database with Payload Indexes]
-```
-
-### B. RAG Query & Analytics Pipeline
-```mermaid
-flowchart TD
-    U[User Query + Chat History] --> Q[Query Understanding Groq / LCEL]
-    Q -->|Extract City, Metric, Intent, Time Window| R[Query Router]
-    R -->|Latest Reading| D1[Qdrant Payload Sort on recorded_at_epoch]
-    R -->|Semantic Search| D2[Cosine Vector Similarity Search]
-    R -->|Historical / Aggregation| D3[Timestamp Range Filtering]
-    R -->|Multi-City Comparison| D4[Partitioned Multi-City Query]
-    D1 & D2 & D3 & D4 --> F[Freshness & Coverage Validation 20-min rule]
-    D1 & D2 & D3 & D4 --> P[Deterministic Python Analytics Engine]
-    P --> C[Context & Grounding Assembly]
-    F --> C
-    C --> G[Groq Grounded Answer Generation Chain]
-    G --> A[FastAPI Response with Source Timestamps & Analytics]
-```
+The platform ingests live and historical hourly weather metrics from Open-Meteo in strict UTC, indexes them into **Qdrant** using **Hybrid Dense + Sparse BM25 vectors** and **daily rollups**, executes **strictly deterministic numerical calculations in Python** (never delegated to the LLM), and streams grounded, citation-backed responses over Server-Sent Events (SSE) with full **LangSmith** distributed tracing.
 
 ---
 
-## 2. Technology Stack & Key Architectural Decisions
+## Table of Contents
 
-| Layer | Component | Specification |
+1. [Core Architectural Guarantees](#1-core-architectural-guarantees)
+2. [System Architecture](#2-system-architecture)
+3. [Technology Stack](#3-technology-stack)
+4. [Project Structure](#4-project-structure)
+5. [Quickstart and Local Installation](#5-quickstart-and-local-installation)
+6. [Configuration Reference](#6-configuration-reference)
+7. [Vector Database Setup and Data Ingestion](#7-vector-database-setup-and-data-ingestion)
+8. [Running the Application](#8-running-the-application)
+9. [REST API Reference](#9-rest-api-reference)
+10. [Production RAG Features](#10-production-rag-features)
+11. [Automated Testing and RAG Evaluation](#11-automated-testing-and-rag-evaluation)
+12. [Docker Deployment](#12-docker-deployment)
+13. [Meteorological Variables Reference](#13-meteorological-variables-reference)
+
+---
+
+## 1. Core Architectural Guarantees
+
+1. **Deterministic Calculations in Python**: Averages, minimums, maximums, standard deviations, city-to-city deltas, rankings, and anomaly detections (`app/analytics/`) are computed exclusively in Python. The LLM only verbalizes pre-computed, verified metrics and never estimates math.
+2. **Forecast vs. Observation Separation**: Open-Meteo responses mix past observations and future forecast hours. During normalization (`app/ingestion/normalizer.py`), records where `recorded_at_epoch > ingested_at_epoch` are explicitly tagged as `document_type="forecast"`, while historical and current readings are tagged as `document_type="observation"`. Latest-reading and historical analytics strictly filter out future forecasts.
+3. **20-Minute Staleness Enforcement**: Every retrieved observation set passes through `app/analytics/freshness.py`. If the newest observation is older than 20 minutes, `is_stale=True` is set and an explicit warning with the exact UTC observation timestamp is surfaced in the response.
+4. **Idempotent UUIDv5 Point IDs**: Point IDs are deterministically derived via UUIDv5 from `(city, timestamp, document_type)`. Repeated 5-minute ingestion cycles update existing points in-place without vector duplication.
+5. **No Custom Pydantic BaseModels for Application Data**: Application records use typed Python dictionaries, vector documents use LangChain `Document`, and pipeline orchestration uses LangChain Runnables and LCEL.
+
+---
+
+## 2. System Architecture
+
+The platform is organized into two decoupled pipelines: a periodic/on-demand **Ingestion & Rollup Pipeline** and a real-time **RAG Query & Analytics Pipeline**.
+
+### A. Ingestion, Normalization, and Rollup Pipeline
+
+```mermaid
+flowchart TD
+    A[Open-Meteo Geocoding and Forecast APIs] --> B[Async HTTPX Client with Exponential Backoff]
+    B --> C[Raw JSON Snapshot to data/raw]
+    B --> D[Deterministic Normalizer in UTC]
+    D -->|recorded_at <= ingested_at| E1[Observation Records]
+    D -->|recorded_at > ingested_at| E2[Forecast Records]
+    E1 & E2 --> F1[Hourly LangChain Document Builder with UUIDv5]
+    E1 --> F2[Daily Rollup Aggregator avg, min, max, rain sum]
+    F1 --> G1[Dense BGE-small + Sparse BM25 Embeddings]
+    F2 --> G2[Dense BGE-small + Sparse BM25 Embeddings]
+    G1 --> H1[Qdrant: weather_observations]
+    G2 --> H2[Qdrant: weather_hourly_rollups]
+    H1 & H2 --> I[Invalidate Bounded TTL Query Cache]
+```
+
+### B. RAG Query, Hybrid Retrieval, and SSE Streaming Pipeline
+
+```mermaid
+flowchart TD
+    U[User Query + Conversation ID] --> C0[Bounded TTL Cache Check]
+    C0 -->|Cache Hit| OUT[Return Cached Grounded Response]
+    C0 -->|Cache Miss| M[LangChain Session History Lookup]
+    M --> Q[Query Understanding Chain Groq / LCEL with Retry]
+    Q -->|Clarification Needed| CL[Return Clarification Prompt]
+    Q -->|City, Metric, Intent, Time Window| R[Query Router]
+    R -->|Latest Observation| D1[Payload Filter observation + Sort recorded_at_epoch DESC]
+    R -->|Short Window <= 7d| D2[Qdrant Hybrid Search Dense + Sparse RRF on weather_observations]
+    R -->|Long Window > 7d| D3[Qdrant Hybrid Search on weather_hourly_rollups]
+    R -->|Multi-City Comparison| D4[Partitioned Multi-City Retrieval]
+    D1 & D2 & D3 & D4 --> RR[Optional Temporal Recency Reranker]
+    RR --> F[Freshness and Window Coverage Validator]
+    RR --> P[Deterministic Python Analytics Engine]
+    F & P --> G[Grounded Answer Generation Chain with Fallback]
+    G --> SSE[Single-Request SSE Token + Metadata Stream]
+    SSE --> LS[LangSmith Trace + Session History Append]
+```
+
+---
+
+## 3. Technology Stack
+
+| Layer | Technology | Implementation Details |
 |---|---|---|
-| Language | Python 3.12 | Managed with `uv` package manager |
-| RAG Framework | LangChain | `langchain`, `langchain-core`, `langchain-community`, `langchain-groq`, `langchain-huggingface` |
-| Vector Database | Qdrant | Local Docker (`http://localhost:6333`) with persistent storage and transparent local disk fallback |
-| Embeddings | Hugging Face | `BAAI/bge-small-en-v1.5` (384 dimensions, normalized embeddings) |
-| LLM Provider | Groq | `openai/gpt-oss-120b` (configurable via `GROQ_MODEL`) |
-| Data Source | Open-Meteo | Hourly weather variables strictly formatted in UTC |
-| Web Backend | FastAPI + Uvicorn | Production asynchronous REST API |
-| Testing & Eval | Pytest + RAGAS | 65 automated tests + 10-case evaluation harness |
-| Observability | LangSmith + Structured Logs | Granular stage latencies, trace IDs, secret redaction |
-
-### Core Architectural Principles
-1. **Deterministic Calculations in Python**: Averaging, minimum, maximum, statistical distributions, percentage differences, and anomaly detections are executed strictly in Python. The LLM is never permitted to perform numerical estimations or hallucinate math.
-2. **No Custom Pydantic BaseModels for Application Data**: Per project design constraints, normalized weather records use Python dictionaries, document representations use LangChain `Document`, and composition uses LangChain Runnables and LCEL.
-3. **Idempotent Ingestion**: Point IDs are generated using deterministic UUIDv5 strings based on `(city, timestamp, document_type)`. Re-ingesting data updates existing points in-place without vector duplication.
-4. **Data Freshness Enforcement**: If the most recent observation for a city is older than **20 minutes**, it is marked as `is_stale = True`, and an explicit warning with the last observation timestamp is surfaced in the answer.
+| Language and Runtime | Python 3.12 | Managed with `uv` package manager and `uv.lock` |
+| RAG Orchestration | LangChain (`langchain`, `langchain-core`, `langchain-community`) | LCEL chains, `RunnableLambda`, `.with_retry()`, `.with_fallbacks()`, `BaseChatMessageHistory` |
+| Vector Store | Qdrant (`langchain-qdrant`, `qdrant-client`) | `RetrievalMode.HYBRID`, Reciprocal Rank Fusion (RRF), HNSW (`m=16`, `ef_construct=100`), INT8 scalar quantization, Docker + local disk fallback |
+| Dense Embeddings | Hugging Face (`sentence-transformers`, `langchain-huggingface`) | `BAAI/bge-small-en-v1.5` (384-dimensional normalized Cosine vectors) |
+| Sparse Embeddings | Custom BM25 (`app/embeddings/sparse_embeddings.py`) | Deterministic `WeatherSparseEmbeddings(SparseEmbeddings)` for meteorological term weighting without external sparse model downloads |
+| LLM Provider | Groq (`langchain-groq`) | `openai/gpt-oss-120b` (configurable via `GROQ_MODEL`) with deterministic offline fallback |
+| Data Provider | Open-Meteo | Geocoding, Forecast, and Archive APIs queried strictly in UTC |
+| Web Backend | FastAPI + Uvicorn | Async REST API with plain-text and Server-Sent Events (`text/event-stream`) streaming |
+| Frontend UI | Streamlit | Single-request SSE streaming chat client with analytics telemetry, freshness badges, and multi-turn session tracking |
+| Observability | LangSmith + Structured Logging | `@traceable` pipeline spans, stage latency tracking, credential redaction |
+| Testing and Eval | Pytest + Custom Eval Harness | 74 automated tests across 12 test files + 10-case RAG evaluation suite |
 
 ---
 
-## 3. Project Structure
+## 4. Project Structure
 
 ```text
-weather-metrics-rag/
-│
+live_data_agent/
+├── assets/
+│   └── banner.svg                      # Flat, non-gradient project banner SVG
 ├── app/
 │   ├── __init__.py
-│   ├── main.py                     # FastAPI application entrypoint & lifecycle
-│   ├── config.py                   # Environment settings loader
-│   │
-│   ├── clients/
-│   │   ├── __init__.py
-│   │   └── open_meteo.py           # Async HTTPX client for Geocoding & Weather APIs
-│   │
-│   ├── ingestion/
-│   │   ├── __init__.py
-│   │   ├── normalizer.py           # Meteorological bounds validation & UTC normalization
-│   │   ├── document_builder.py     # LangChain Document factory with UUIDv5 IDs
-│   │   └── pipeline.py             # End-to-end ingestion pipeline
-│   │
-│   ├── embeddings/
-│   │   ├── __init__.py
-│   │   └── embedding_model.py      # BAAI/bge-small-en-v1.5 provider & dimension resolver
-│   │
-│   ├── vectorstore/
-│   │   ├── __init__.py
-│   │   ├── qdrant_client.py        # Qdrant client with Docker URL & local fallback
-│   │   ├── collection_manager.py   # Collection creation, cosine distance, payload indexes
-│   │   └── indexer.py              # Batch document embedder & upsert handler
-│   │
-│   ├── retrieval/
-│   │   ├── __init__.py
-│   │   ├── filters.py              # Qdrant metadata filters (city, time range, multi-city)
-│   │   ├── retriever.py            # Hybrid retriever (latest, historical, semantic)
-│   │   ├── query_router.py         # Routes query intents to optimal retrieval strategy
-│   │   └── reranker.py             # Optional temporal recency & semantic reranker
-│   │
-│   ├── chains/
-│   │   ├── __init__.py
-│   │   ├── query_understanding.py  # Groq LCEL query understanding & parameter extraction
-│   │   ├── answer_generation.py    # Grounded answer generation chain with strict rules
-│   │   └── rag_chain.py            # Master RAG orchestrator
-│   │
-│   ├── analytics/
-│   │   ├── __init__.py
-│   │   ├── aggregations.py         # calculate_average, minimum, maximum, statistics
-│   │   ├── comparisons.py          # compare_cities, rank_cities, detect_anomalies
-│   │   └── freshness.py            # 20-min staleness check & time window coverage
-│   │
-│   ├── services/
-│   │   ├── __init__.py
-│   │   └── weather_service.py      # Business service layer decoupling API from RAG logic
-│   │
+│   ├── main.py                         # FastAPI entrypoint, lifespan, Qdrant init, 5-min ingestion loop
+│   ├── config.py                       # Immutable Settings dataclass loaded from environment/.env
 │   ├── api/
 │   │   ├── __init__.py
-│   │   └── routes.py               # REST API endpoints
-│   │
+│   │   └── routes.py                   # All 10 REST and SSE API endpoints
+│   ├── analytics/
+│   │   ├── __init__.py
+│   │   ├── aggregations.py             # Deterministic mean, min, max, sum, std dev, summary stats
+│   │   ├── comparisons.py              # Multi-city deltas, rankings, anomaly z-score detection
+│   │   └── freshness.py                # 20-minute staleness validation and window coverage checks
+│   ├── chains/
+│   │   ├── __init__.py
+│   │   ├── answer_generation.py        # Grounded LLM synthesis with retry and deterministic fallback
+│   │   ├── cache.py                    # Thread-safe BoundedTTLCache with versioned write invalidation
+│   │   ├── memory.py                   # Session-scoped LangChain BaseChatMessageHistory store
+│   │   ├── query_understanding.py      # LCEL intent, city, metric, and time-window extractor
+│   │   └── rag_chain.py                # Master @traceable RAG orchestrator (sync, async, SSE events)
+│   ├── clients/
+│   │   ├── __init__.py
+│   │   └── open_meteo.py               # Async HTTPX client with backoff, retries, and rate-limit handling
+│   ├── embeddings/
+│   │   ├── __init__.py
+│   │   ├── embedding_model.py          # BAAI/bge-small-en-v1.5 loader and vector dimension resolver
+│   │   └── sparse_embeddings.py        # Deterministic BM25-style SparseEmbeddings for Qdrant hybrid search
+│   ├── ingestion/
+│   │   ├── __init__.py
+│   │   ├── document_builder.py         # Hourly Document factory + daily rollup aggregator (UUIDv5 IDs)
+│   │   ├── normalizer.py               # Meteorological bounds validation, UTC epoch, forecast tagging
+│   │   └── pipeline.py                 # End-to-end fetch, snapshot, normalize, build, and index pipeline
+│   ├── observability/
+│   │   ├── __init__.py
+│   │   ├── logging.py                  # JSON/structured logger with secret redaction
+│   │   └── telemetry.py                # Stage latency tracker and LangSmith configuration verifier
+│   ├── retrieval/
+│   │   ├── __init__.py
+│   │   ├── filters.py                  # Qdrant payload filters (city, time range, document_type, multi-city)
+│   │   ├── query_router.py             # Intent-based collection and retrieval strategy router
+│   │   ├── reranker.py                 # Temporal recency and relevance reranker
+│   │   └── retriever.py                # WeatherQdrantVectorStore hybrid retriever, RRF, paginated scroll, facet
 │   ├── schemas/
 │   │   ├── __init__.py
-│   │   └── response.py             # Standardized dictionary response formatters
-│   │
-│   └── observability/
+│   │   └── response.py                 # Standardized dictionary response builders
+│   ├── services/
+│   │   ├── __init__.py
+│   │   └── weather_service.py          # Business service layer decoupling FastAPI routes from RAG logic
+│   ├── static/
+│   │   └── index.html                  # Static landing asset
+│   └── vectorstore/
 │       ├── __init__.py
-│       ├── logging.py              # Structured logging with credential redaction
-│       └── telemetry.py            # Stage latency tracker & LangSmith integration
-│
+│       ├── collection_manager.py       # Qdrant collection creation, HNSW/INT8 tuning, 13+ payload indexes
+│       ├── indexer.py                  # Dual dense + sparse batch upserter with cache invalidation
+│       └── qdrant_client.py            # Sync/Async Qdrant clients with transparent local disk fallback
 ├── data/
-│   ├── raw/                        # Snapshots of raw API payloads (.gitkeep)
-│   └── evaluation_dataset.json     # 10-case evaluation dataset with edge cases
-│
+│   ├── evaluation_dataset.json         # 10-case RAG evaluation suite with ground truth and edge cases
+│   └── raw/                            # Timestamped raw Open-Meteo JSON snapshots
 ├── scripts/
-│   ├── ingest_weather.py           # CLI ingestion script
-│   ├── initialize_qdrant.py        # CLI Qdrant collection initialization script
-│   └── evaluate_rag.py             # Automated RAG evaluation runner
-│
+│   ├── evaluate_rag.py                 # Automated RAG evaluation runner (with optional --langsmith)
+│   ├── ingest_weather.py               # CLI ingestion script for target cities
+│   ├── initialize_qdrant.py            # CLI Qdrant collection and index initializer
+│   └── schedule_ingestion.py           # Standalone periodic ingestion scheduler
 ├── tests/
-│   ├── test_api_client.py          # Tests for Open-Meteo client, timeouts, and retries
-│   ├── test_normalizer.py          # Tests for data validation and UTC parsing
-│   ├── test_documents.py           # Tests for LangChain documents and UUIDv5
-│   ├── test_embeddings.py          # Tests for BGE embeddings and Qdrant indexing
-│   ├── test_retrieval.py           # Tests for hybrid retrieval, filters, and router
-│   ├── test_query_understanding.py # Tests for Groq parameter extraction & clarification
-│   ├── test_analytics.py           # Tests for deterministic math, comparisons, and anomalies
-│   ├── test_freshness.py           # Tests for staleness warnings and coverage bounds
-│   ├── test_rag_chain.py           # Tests for end-to-end RAG orchestrator
-│   ├── test_api_endpoints.py       # Tests for all 8 FastAPI endpoints
-│   └── test_evaluation.py          # Tests for evaluation testbed ground truth
-│
-├── .env.example                    # Environment variable configuration template
+│   ├── test_analytics.py               # Aggregations, city comparisons, rankings, anomaly detection
+│   ├── test_api_client.py              # Open-Meteo client timeouts, retries, HTTP 429/500 handling
+│   ├── test_api_endpoints.py           # REST API endpoints, validation, SSE streaming, LangSmith status
+│   ├── test_documents.py               # LangChain Document construction and UUIDv5 determinism
+│   ├── test_embeddings.py              # Dense embedding dimensions and idempotent upserts
+│   ├── test_evaluation.py              # Evaluation dataset schema and runner verification
+│   ├── test_freshness.py               # 20-minute staleness rule and coverage boundary checks
+│   ├── test_normalizer.py              # Meteorological bounds validation and UTC parsing
+│   ├── test_production_upgrades.py     # Hybrid search, forecast/observation split, rollups, memory, cache, SSE
+│   ├── test_query_understanding.py     # Parameter extraction, week/ISO date parsing, clarifications
+│   ├── test_rag_chain.py               # End-to-end RAG execution and fallback handling
+│   └── test_retrieval.py               # Filters, routing, paginated scroll, latest observation lookup
+├── .env.example                        # Environment configuration template
 ├── .gitignore
-├── Dockerfile                      # Production container image
-├── docker-compose.yml              # Multi-container orchestration (Qdrant + API)
-├── pyproject.toml                  # uv project definition and dependencies
-└── uv.lock
+├── Dockerfile                          # Production container image
+├── docker-compose.yml                  # Multi-container orchestration (Qdrant + FastAPI)
+├── pyproject.toml                      # Project metadata, dependencies, pytest configuration
+├── streamlit_app.py                    # Interactive Streamlit chat and telemetry dashboard
+└── uv.lock                             # Locked dependency graph
 ```
 
 ---
 
-## 4. Quickstart & Local Installation
+## 5. Quickstart and Local Installation
 
 ### Prerequisites
-- Python 3.12+
-- `uv` installed ([Install uv](https://docs.astral.sh/uv/getting-started/installation/))
-- Docker & Docker Compose (optional, for running local Qdrant in container)
 
-### Step 1: Clone and Sync Dependencies
+- **Python 3.12+**
+- **uv** package manager ([Astral uv documentation](https://docs.astral.sh/uv/getting-started/installation/))
+- **Docker & Docker Compose** (optional; required only if running Qdrant as a standalone container rather than embedded local disk mode)
+
+### Step 1: Clone and Install Dependencies
+
 ```bash
 git clone https://github.com/Dakshin10/live_data_agent.git
 cd live_data_agent
-
-# Install all dependencies with uv
 uv sync
 ```
 
-### Step 2: Configure Environment
-Copy `.env.example` to `.env` and set your credentials:
+### Step 2: Configure Environment Variables
+
 ```bash
 cp .env.example .env
 ```
-Key variables:
-- `GROQ_API_KEY`: Your Groq API key (optional for offline testing; deterministic fallback included).
-- `GROQ_MODEL`: Model name (default `openai/gpt-oss-120b`).
-- `QDRANT_URL`: `http://localhost:6333` (defaults to embedded local disk fallback if offline).
-- `LANGCHAIN_TRACING_V2`: Set to `true` to enable LangSmith tracing.
-- `LANGCHAIN_API_KEY`: Your LangSmith API key.
+
+Edit `.env` to add your `GROQ_API_KEY` and, if observability is desired, your `LANGCHAIN_API_KEY`. Note that the system includes deterministic fallbacks for offline testing when `GROQ_API_KEY` is omitted.
 
 ---
 
-## 5. Vector Database Setup & Ingestion
+## 6. Configuration Reference
 
-### Option A: Using Docker for Qdrant
+All settings are loaded via `app/config.py` (`Settings` dataclass):
+
+| Variable | Default | Description |
+|---|---|---|
+| `GROQ_API_KEY` | `None` | Groq API key for query understanding and answer generation |
+| `GROQ_MODEL` | `openai/gpt-oss-120b` | Groq chat model identifier |
+| `EMBEDDING_MODEL_NAME` | `BAAI/bge-small-en-v1.5` | Hugging Face sentence-transformer model for dense vectors |
+| `QDRANT_URL` | `http://localhost:6333` | Qdrant server URL; falls back to `./qdrant_storage/` if unreachable |
+| `QDRANT_API_KEY` | `None` | Optional Qdrant Cloud API key |
+| `QDRANT_COLLECTION_OBSERVATIONS` | `weather_observations` | Primary collection for hourly observation and forecast documents |
+| `QDRANT_COLLECTION_HOURLY` | `weather_hourly_rollups` | Collection for daily aggregated weather rollups |
+| `QDRANT_COLLECTION_CHAT_HISTORY` | `weather_chat_history` | Reserved collection name for vector-backed chat history |
+| `QDRANT_COLLECTION_SEMANTIC_CACHE` | `weather_semantic_cache` | Reserved collection name for semantic cache |
+| `QDRANT_ENABLE_QUANTIZATION` | `true` | Enables Qdrant INT8 scalar quantization (`always_ram=True`) |
+| `OPEN_METEO_TIMEOUT_SECONDS` | `10.0` | HTTPX request timeout for Open-Meteo |
+| `OPEN_METEO_MAX_RETRIES` | `3` | Retry count with exponential backoff |
+| `PERIODIC_INGEST_ENABLED` | `true` | Runs background ingestion inside FastAPI lifespan |
+| `PERIODIC_INGEST_INTERVAL_MINUTES` | `5` | Interval in minutes between background refreshes |
+| `PERIODIC_INGEST_CITIES` | `Chennai,Coimbatore,Mumbai,Delhi,Bengaluru,Hyderabad,Kolkata` | Comma-separated cities refreshed automatically |
+| `LANGCHAIN_TRACING_V2` | `false` | Set `true` (or `LANGSMITH_TRACING=true`) to enable LangSmith tracing |
+| `LANGCHAIN_API_KEY` | `None` | LangSmith API key (`LANGSMITH_API_KEY` also accepted) |
+| `LANGCHAIN_PROJECT` | `None` | LangSmith project name |
+| `LANGSMITH_AGENT_ID` | `live-data-agent-weather` | Agent identifier tag for LangSmith telemetry |
+| `LANGSMITH_AGENT_ENVIRONMENT` | `local` | Environment label (`local`, `staging`, `production`) |
+| `APP_HOST` / `APP_PORT` | `0.0.0.0` / `8000` | FastAPI server bind host and port |
+
+---
+
+## 7. Vector Database Setup and Data Ingestion
+
+### Option A: Qdrant via Docker (Recommended for Concurrent Access)
+
 ```bash
 docker compose up -d qdrant
 ```
 
-### Option B: Local Embedded Mode
-If Docker is not running, the application automatically initializes embedded local disk storage at `./qdrant_storage/`.
+### Option B: Embedded Local Disk Mode
 
-### Initialize Collections & Indexes
+If Qdrant is not listening at `QDRANT_URL`, `app/vectorstore/qdrant_client.py` automatically falls back to embedded local disk storage at `./qdrant_storage/`. Note that embedded local storage supports single-process access only; stop background servers before running standalone CLI scripts against `./qdrant_storage/`.
+
+### Initialize Collections and Indexes
+
 ```bash
 uv run python scripts/initialize_qdrant.py
 ```
 
-### Ingest Weather Observations
-Ingest observations for default cities (Chennai, Coimbatore, Bengaluru, Mumbai, Delhi, Hyderabad, Kolkata):
+This creates `weather_observations` and `weather_hourly_rollups` with:
+- Named dense vector (`384` dims, Cosine distance, HNSW `m=16`, `ef_construct=100`, optional INT8 quantization)
+- Named sparse vector (`langchain-sparse` with IDF modifier for BM25 hybrid search)
+- Payload indexes on `city`, `recorded_at_epoch`, `document_type`, `temperature`, `humidity`, `rainfall`, `wind_speed`, and related fields
+
+### Ingest Weather Observations and Daily Rollups
+
 ```bash
-uv run python scripts/ingest_weather.py --cities Chennai Coimbatore Bengaluru Mumbai --past-days 2 --forecast-days 1
+uv run python scripts/ingest_weather.py --cities Chennai Coimbatore Bengaluru Mumbai Delhi Hyderabad Kolkata --past-days 2 --forecast-days 1
 ```
+
+When FastAPI starts with `PERIODIC_INGEST_ENABLED=true`, the application automatically ingests all configured cities immediately on startup and repeats every 5 minutes.
 
 ---
 
-## 6. Running the Application
+## 8. Running the Application
 
-### Start the FastAPI Server
+### 1. Start the FastAPI Backend
+
 ```bash
-uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
-Interactive API documentation will be available at:
-- **Swagger UI**: [http://localhost:8000/docs](http://localhost:8000/docs)
-- **ReDoc**: [http://localhost:8000/redoc](http://localhost:8000/redoc)
+
+Interactive API documentation:
+- **Swagger UI**: `http://127.0.0.1:8000/docs`
+- **ReDoc**: `http://127.0.0.1:8000/redoc`
+
+### 2. Start the Streamlit Chat UI
+
+In a separate terminal:
+
+```bash
+uv run streamlit run streamlit_app.py --server.port 8501 --server.address 127.0.0.1
+```
+
+Open `http://127.0.0.1:8501` in your browser. The UI streams tokens and final provenance metadata in a single Server-Sent Events request (`POST /rag/query/stream?format=sse`), preserving multi-turn `conversation_id` context across turns.
 
 ---
 
-## 7. REST API Endpoints
+## 9. REST API Reference
 
-### 1. `GET /health`
-Returns service health and UTC timestamp.
-```bash
-curl http://localhost:8000/health
-```
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/health` | Service health check and current UTC timestamp |
+| `GET` | `/weather/current?city=...` | Latest non-forecast weather observation and freshness status |
+| `GET` | `/weather/history?city=...&hours=24` | Chronological hourly observations (`1` to `168` hours) |
+| `POST` | `/rag/query` | Full synchronous RAG query returning answer, analytics, freshness, and citations |
+| `POST` | `/rag/query/stream` | Token streaming (`text/plain` default, or `event: token` / `event: metadata` SSE with `?format=sse`) |
+| `GET` | `/observability/langsmith` | Active LangSmith tracing configuration and status |
+| `POST` | `/ingest/{city}?past_days=2&forecast_days=1` | On-demand ingestion for a city into Qdrant (`weather_observations` + `weather_hourly_rollups`) |
+| `GET` | `/cities` | Lists all indexed cities via Qdrant `facet()` |
+| `POST` | `/analytics/compare` | Deterministic multi-city comparison for a metric and hour window |
+| `POST` | `/analytics/ranking` | Deterministic ranking of cities by `max`, `min`, or `avg` |
 
-### 2. `GET /weather/current?city=Chennai`
-Retrieves the latest weather reading for a city.
-```json
-{
-  "city": "Chennai",
-  "has_data": true,
-  "reading": {
-    "temperature": 32.5,
-    "humidity": 68.0,
-    "rainfall": 0.0,
-    "wind_speed": 12.0,
-    "wind_direction": 85.0,
-    "weather_condition": "Partly cloudy",
-    "recorded_at": "2026-11-19T12:00:00Z"
-  },
-  "freshness": {
-    "is_stale": false,
-    "age_minutes": 5.2
-  },
-  "warnings": []
-}
-```
+### Example: RAG Query (`POST /rag/query`)
 
-### 3. `GET /weather/history?city=Chennai&hours=24`
-Retrieves chronological hourly observations for the past N hours.
-
-### 4. `POST /rag/query`
-Natural language weather intelligence query.
-**Request:**
+Request:
 ```json
 {
   "question": "What was the average temperature in Chennai over the last 6 hours?",
   "conversation_id": "session-123"
 }
 ```
-**Response:**
+
+Response:
 ```json
 {
-  "answer": "The average temperature in Chennai over the last 6 hours was 32.17°C based on 6 observations recorded between 2026-11-19T06:00:00Z and 2026-11-19T12:00:00Z. Source: Open-Meteo numerical weather prediction.",
+  "answer": "The average temperature in Chennai over the last 6 hours was 32.17°C based on 6 observations recorded between 2026-11-25T03:00:00Z and 2026-11-25T09:00:00Z.",
   "city": "Chennai",
   "metric": "temperature",
   "intent": "average",
   "source_timestamps": [
-    "2026-11-19T06:00:00Z",
-    "2026-11-19T07:00:00Z",
-    "2026-11-19T08:00:00Z",
-    "2026-11-19T09:00:00Z",
-    "2026-11-19T10:00:00Z",
-    "2026-11-19T11:00:00Z",
-    "2026-11-19T12:00:00Z"
+    "2026-11-25T04:00:00Z",
+    "2026-11-25T05:00:00Z",
+    "2026-11-25T06:00:00Z",
+    "2026-11-25T07:00:00Z",
+    "2026-11-25T08:00:00Z",
+    "2026-11-25T09:00:00Z"
   ],
   "retrieved_document_ids": ["c4436579-d39b-52c6-9975-dcf42f7c2295"],
   "analytics": {
@@ -294,8 +352,8 @@ Natural language weather intelligence query.
     "observation_count": 6,
     "valid_count": 6,
     "missing_count": 0,
-    "start_time": "2026-11-19T06:00:00Z",
-    "end_time": "2026-11-19T12:00:00Z"
+    "start_time": "2026-11-25T04:00:00Z",
+    "end_time": "2026-11-25T09:00:00Z"
   },
   "freshness": {
     "has_data": true,
@@ -307,153 +365,102 @@ Natural language weather intelligence query.
 }
 ```
 
-### 5. `POST /ingest/{city}?past_days=2&forecast_days=1`
-On-demand ingestion of a city into Qdrant.
+### Example: Single-Request SSE Stream (`POST /rag/query/stream?format=sse`)
 
-### 6. `GET /cities`
-Lists all cities currently indexed in Qdrant.
-
-### 7. `POST /analytics/compare`
-Deterministic comparative analysis between two or more cities.
-**Request:**
-```json
-{
-  "cities": ["Chennai", "Coimbatore"],
-  "metric": "humidity",
-  "hours": 24
-}
-```
-
-### 8. `POST /analytics/ranking`
-Deterministic ranking of cities based on specified metric and criteria.
-**Request:**
-```json
-{
-  "metric": "temperature",
-  "criteria": "max",
-  "hours": 24,
-  "cities": ["Chennai", "Coimbatore", "Bengaluru"]
-}
-```
+Streams `event: token` payloads containing incremental text chunks followed by a single `event: metadata` payload carrying `analytics`, `freshness`, `source_timestamps`, `retrieved_document_ids`, `warnings`, and `latency_ms`, eliminating duplicate pipeline execution.
 
 ---
 
-## 8. Automated Testing & Verification
+## 10. Production RAG Features
 
-Run the complete test suite (65 tests across all 10 modules):
+### Hybrid Dense + Sparse Retrieval and Reciprocal Rank Fusion
+- `WeatherQdrantVectorStore` (`app/retrieval/retriever.py`) subclasses `langchain_qdrant.QdrantVectorStore` using `RetrievalMode.HYBRID` to combine `BAAI/bge-small-en-v1.5` dense semantic similarity with `WeatherSparseEmbeddings` BM25-style keyword weights.
+- Multi-signal candidates are merged using `reciprocal_rank_fusion()` (`k=60`).
+- Historical queries use paginated `_scroll_all()` loops to prevent silent truncation beyond Qdrant's default scroll page size, while `/cities` uses Qdrant's native `facet()` API.
+
+### Multi-Turn LangChain Conversation Memory
+- `app/chains/memory.py` manages session-scoped `InMemoryChatMessageHistory` (`BaseChatMessageHistory`) keyed by `conversation_id`, enabling follow-up questions (for example, `"What about yesterday?"` or `"Compare it with Mumbai"`) to inherit city and metric context automatically.
+
+### Bounded TTL Query Cache with Write Invalidation
+- `app/chains/cache.py` implements a thread-safe `BoundedTTLCache(maxsize=512, ttl_seconds=300)` keyed by `(cache_version, collection_name, conversation_id, normalized_query)`.
+- Every upsert in `app/vectorstore/indexer.py` increments the cache version, ensuring fresh Open-Meteo ingestions immediately invalidate stale cached answers.
+
+### Resilience and LangSmith Observability
+- Query understanding and answer generation chains use `.with_retry(stop_after_attempt=2)` and `.with_fallbacks([fallback_runnable])`.
+- `WeatherRAGPipeline` is decorated with `@traceable` and exposes named `RunnableLambda` spans (`QueryUnderstanding`, `DeterministicPythonAnalytics`, `FreshnessValidation`, `GroundedAnswerGeneration`) to LangSmith.
+
+---
+
+## 11. Automated Testing and RAG Evaluation
+
+### Run the Full Test Suite
+
 ```bash
-uv run pytest -v
+uv run pytest tests/ -v
 ```
 
-Test coverage includes:
-- `test_api_client.py`: API timeouts, exponential backoff retries, HTTP 429 and 500 handling.
-- `test_normalizer.py`: Bounds validation, missing value preservation, UTC epoch normalization.
-- `test_documents.py`: Deterministic UUIDv5 point ID generation, human-readable text generation.
-- `test_embeddings.py`: HuggingFace embedding dimension resolution, idempotent upserts.
-- `test_retrieval.py`: Direct payload-sorted latest readings, time windows, semantic search.
-- `test_query_understanding.py`: Natural language parameter extraction, clarification questions.
-- `test_analytics.py`: Arithmetic means, statistical distributions, city deltas, anomaly detection.
-- `test_freshness.py`: 20-minute staleness alerts, time window coverage boundaries.
-- `test_rag_chain.py`: End-to-end question answering pipeline and edge cases.
-- `test_api_endpoints.py`: All 8 FastAPI REST API routes and HTTP status codes.
-- `test_evaluation.py`: Verification of evaluation testbed ground truth.
+All **74 tests** across 12 modules verify:
+- Open-Meteo HTTPX retries, backoff, and error mapping (`test_api_client.py`)
+- Meteorological bounds validation and forecast vs. observation separation (`test_normalizer.py`)
+- UUIDv5 document construction and daily rollup aggregation (`test_documents.py`)
+- Dense/sparse embedding generation and idempotent Qdrant upserts (`test_embeddings.py`)
+- Hybrid retrieval, RRF, paginated scroll, and query routing (`test_retrieval.py`)
+- Query understanding, relative weeks, ISO dates, and clarifications (`test_query_understanding.py`)
+- Deterministic aggregations, comparisons, rankings, and anomaly z-scores (`test_analytics.py`)
+- 20-minute staleness alerts and window coverage (`test_freshness.py`)
+- End-to-end RAG execution and fallback parity (`test_rag_chain.py`)
+- FastAPI REST routes, SSE format, and LangSmith status (`test_api_endpoints.py`)
+- Hybrid search, rollups, memory, TTL cache invalidation, and SSE integration (`test_production_upgrades.py`)
+- Evaluation dataset integrity (`test_evaluation.py`)
 
----
+### Run the RAG Evaluation Harness
 
-## 9. RAG Evaluation Suite
-
-The platform includes a dedicated evaluation dataset (`data/evaluation_dataset.json`) and automated testbed assessing:
-1. **Context Precision & Recall**: Verifies correct historical documents are retrieved.
-2. **Numerical Correctness**: Evaluates arithmetic and statistical accuracy independently of LLM.
-3. **Timestamp Provenance**: Validates that all answers cite true source observation timestamps.
-4. **Stale Data Warnings**: Confirms alerts fire when observations are older than 20 minutes.
-5. **Clarification Handling**: Confirms ambiguity triggers a clarification question instead of hallucinating.
-6. **Difficult Edge Cases**: Missing city, unknown city, missing metrics, and out-of-range historical requests.
-
-### Run Evaluation Runner:
 ```bash
 uv run python scripts/evaluate_rag.py
 ```
-Output:
-```text
-================================================================================
-WEATHER METRICS RAG EVALUATION REPORT (10/10 PASSED)
-================================================================================
-[PASS] eval_01_latest_temperature          | Latency:    0.8ms | Checks: {'clarification_correct': True, 'retrieval_correct': True, 'stale_warning_correct': True, 'numerical_correct': True, 'answer_grounded': True}
-[PASS] eval_02_average_temperature_window  | Latency:    1.0ms | Checks: {'clarification_correct': True, 'retrieval_correct': True, 'stale_warning_correct': True, 'numerical_correct': True, 'answer_grounded': True}
-[PASS] eval_03_maximum_wind_speed          | Latency:    0.5ms | Checks: {'clarification_correct': True, 'retrieval_correct': True, 'stale_warning_correct': True, 'numerical_correct': True, 'answer_grounded': True}
-[PASS] eval_04_city_comparison             | Latency:    0.7ms | Checks: {'clarification_correct': True, 'retrieval_correct': True, 'stale_warning_correct': True, 'numerical_correct': True, 'answer_grounded': True}
-[PASS] eval_05_city_ranking                | Latency:    1.3ms | Checks: {'clarification_correct': True, 'retrieval_correct': True, 'stale_warning_correct': True, 'numerical_correct': True, 'answer_grounded': True}
-[PASS] eval_06_missing_city                | Latency:    0.1ms | Checks: {'clarification_correct': True, 'retrieval_correct': True, 'stale_warning_correct': True, 'numerical_correct': True, 'answer_grounded': True}
-[PASS] eval_07_unknown_city                | Latency:    0.3ms | Checks: {'clarification_correct': True, 'retrieval_correct': True, 'stale_warning_correct': True, 'numerical_correct': True, 'answer_grounded': True}
-[PASS] eval_08_stale_records               | Latency:    0.5ms | Checks: {'clarification_correct': True, 'retrieval_correct': True, 'stale_warning_correct': True, 'numerical_correct': True, 'answer_grounded': True}
-[PASS] eval_09_missing_metric_values       | Latency:    0.6ms | Checks: {'clarification_correct': True, 'retrieval_correct': True, 'stale_warning_correct': True, 'numerical_correct': True, 'answer_grounded': True}
-[PASS] eval_10_out_of_range_history        | Latency:    0.5ms | Checks: {'clarification_correct': True, 'retrieval_correct': True, 'stale_warning_correct': True, 'numerical_correct': True, 'answer_grounded': True}
-================================================================================
-Overall Accuracy: 100.0%
-```
 
----
+Optional LangSmith experiment upload:
 
-## 10. Production-Ready RAG Features & LangSmith Tracing
-
-### A. Qdrant & LangChain Mandatory Architecture
-- **Vector Database**: Qdrant is the primary vector search engine configured with Cosine similarity distance and 13 payload indexes (`city`, `recorded_at_epoch`, `document_type`, `temperature`, `humidity`, `rainfall`, `wind_speed`, etc.).
-- **Vector Tuning**: Supports custom HNSW index parameters (`m=16`, `ef_construct=100`) and optional scalar quantization (`INT8`).
-- **Framework**: LangChain 1.5+ LCEL (`langchain_core`) orchestrates the pipeline with `RunnableLambda` deterministic math and `.with_fallbacks([fallback_runnable])` for zero-downtime resilience.
-
-### B. Distributed Observability with LangSmith
-Set the following in `.env` to enable end-to-end distributed tracing across all chains, retrievers, and LLM calls:
 ```bash
-LANGCHAIN_TRACING_V2=true
-LANGCHAIN_API_KEY=lsv2_pt_your_langsmith_key_here
-LANGCHAIN_PROJECT=weather-metrics-rag
-LANGCHAIN_ENDPOINT=https://api.smith.langchain.com
+uv run python scripts/evaluate_rag.py --langsmith
 ```
-- **Live Status Check**:
-  ```bash
-  curl http://127.0.0.1:8000/observability/langsmith
-  ```
-- **Tags & Metadata**: All runs are tagged with `production`, `weather-rag`, and `intent:<type>`, with metadata tracking city, document count, and staleness flags.
 
-### C. In-Memory Query Caching (Sub-2ms Response)
-- High-performance 5-minute TTL query cache storing deterministic pipeline outputs keyed on collection and query text.
-- Repeated queries hit the cache in ~1.5ms (`cached: True`), dramatically reducing LLM costs and vectorstore query overhead.
-
-### D. Real-Time Token Streaming
-- **FastAPI Endpoint**: `POST /rag/query/stream` yields chunks chunk-by-chunk with `StreamingResponse(media_type="text/plain")` achieving sub-300ms time-to-first-token.
-- **Streamlit Integration**: Chat UI leverages `st.write_stream()` to display tokens live as they are generated.
+Evaluates 10 end-to-end benchmark cases (`data/evaluation_dataset.json`) across context retrieval, numerical grounding, timestamp provenance, stale-data warnings, clarification triggers, and edge cases (`10/10 PASSED`, `100.0% Overall Accuracy`).
 
 ---
 
-## 11. Docker Deployment
+## 12. Docker Deployment
 
-Deploy both Qdrant and the FastAPI application using Docker Compose:
+Run both Qdrant and the FastAPI application with Docker Compose:
+
 ```bash
 docker compose up --build -d
 ```
-Check running containers:
+
+Operational commands:
+
 ```bash
+# Inspect service status
 docker compose ps
-```
-Stream logs:
-```bash
+
+# Follow container logs
 docker compose logs -f
-```
-Stop services:
-```bash
+
+# Stop and remove containers
 docker compose down
 ```
 
 ---
 
-## 12. Meteorological Variables Reference
+## 13. Meteorological Variables Reference
 
-Variables Retrieved from Open-Meteo:
-- `temperature_2m` (°C)
-- `relative_humidity_2m` (%)
-- `precipitation` & `rain` (mm)
-- `wind_speed_10m` (km/h) & `wind_direction_10m` (deg)
-- `pressure_msl` (hPa)
-- `cloud_cover` (%)
-- `weather_code` (WMO weather code converted to standard meteorological descriptions)
+| Open-Meteo Field | Normalized Key | Unit | Notes |
+|---|---|---|---|
+| `temperature_2m` | `temperature` | `deg C` | Air temperature at 2 meters above ground |
+| `relative_humidity_2m` | `humidity` | `%` | Relative humidity (`0` to `100`) |
+| `precipitation` / `rain` | `rainfall` | `mm` | Hourly liquid precipitation |
+| `wind_speed_10m` | `wind_speed` | `km/h` | Wind speed at 10 meters |
+| `wind_direction_10m` | `wind_direction` | `deg` | Meteorological wind direction (`0` to `360`) |
+| `pressure_msl` | `pressure` | `hPa` | Mean sea level atmospheric pressure |
+| `cloud_cover` | `cloud_cover` | `%` | Total cloud cover (`0` to `100`) |
+| `weather_code` | `weather_condition` | `WMO` | Mapped to standard meteorological descriptions |

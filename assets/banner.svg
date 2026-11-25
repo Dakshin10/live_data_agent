@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-label="Weather Metrics RAG System Banner">
+  <!-- Solid Dark Slate Background (No Gradients) -->
+  <rect x="0" y="0" width="1200" height="260" rx="12" fill="#0B1220"/>
+  <rect x="1" y="1" width="1198" height="258" rx="11" fill="none" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Subtle Architectural Grid Lines -->
+  <g stroke="#131F33" stroke-width="1">
+    <line x1="0" y1="65" x2="1200" y2="65"/>
+    <line x1="0" y1="130" x2="1200" y2="130"/>
+    <line x1="0" y1="195" x2="1200" y2="195"/>
+    <line x1="240" y1="0" x2="240" y2="260"/>
+    <line x1="480" y1="0" x2="480" y2="260"/>
+    <line x1="720" y1="0" x2="720" y2="260"/>
+    <line x1="960" y1="0" x2="960" y2="260"/>
+  </g>
+
+  <!-- Left Accent Bar (Solid Cyan) -->
+  <rect x="44" y="44" width="6" height="172" rx="3" fill="#06B6D4"/>
+
+  <!-- Top Classification Pill (Solid Fill) -->
+  <rect x="70" y="44" width="318" height="26" rx="4" fill="#13253A" stroke="#0E7490" stroke-width="1"/>
+  <circle cx="86" cy="57" r="4" fill="#10B981"/>
+  <text x="98" y="61" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="1.2" fill="#38BDF8">PRODUCTION METEOROLOGICAL RAG</text>
+
+  <!-- Main Title -->
+  <text x="70" y="114" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="40" font-weight="800" letter-spacing="-0.5" fill="#F8FAFC">Weather Metrics RAG System</text>
+
+  <!-- Subtitle -->
+  <text x="70" y="148" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="400" fill="#94A3B8">Deterministic Python Analytics  |  Qdrant Hybrid Search  |  LangChain LCEL  |  LangSmith</text>
+
+  <!-- Technology Stack Pills (Solid Flat Colors) -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700">
+    <rect x="70" y="178" width="118" height="28" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="129" y="196" text-anchor="middle" fill="#E2E8F0">QDRANT HYBRID</text>
+
+    <rect x="198" y="178" width="124" height="28" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="260" y="196" text-anchor="middle" fill="#E2E8F0">LANGCHAIN LCEL</text>
+
+    <rect x="332" y="178" width="92" height="28" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="378" y="196" text-anchor="middle" fill="#E2E8F0">GROQ LLM</text>
+
+    <rect x="434" y="178" width="112" height="28" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="490" y="196" text-anchor="middle" fill="#E2E8F0">FASTAPI + SSE</text>
+
+    <rect x="556" y="178" width="102" height="28" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="607" y="196" text-anchor="middle" fill="#E2E8F0">STREAMLIT</text>
+
+    <rect x="668" y="178" width="102" height="28" rx="5" fill="#1E293B" stroke="#334155" stroke-width="1"/>
+    <text x="719" y="196" text-anchor="middle" fill="#10B981">LANGSMITH</text>
+  </g>
+
+  <!-- Right Panel: Flat Vector & Telemetry Illustration -->
+  <rect x="830" y="34" width="326" height="192" rx="8" fill="#111C2E" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Telemetry Header -->
+  <text x="850" y="58" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="1" fill="#64748B">LIVE TELEMETRY &amp; VECTOR INDEX</text>
+  <rect x="1096" y="47" width="42" height="16" rx="3" fill="#064E3B"/>
+  <text x="1117" y="59" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="9" font-weight="700" fill="#34D399">SYNC</text>
+
+  <!-- Flat Bar Chart (Hourly Observations) -->
+  <g fill="#1E3A5F">
+    <rect x="850" y="138" width="14" height="58" rx="2"/>
+    <rect x="872" y="122" width="14" height="74" rx="2"/>
+    <rect x="894" y="130" width="14" height="66" rx="2"/>
+    <rect x="916" y="106" width="14" height="90" rx="2" fill="#0284C7"/>
+    <rect x="938" y="116" width="14" height="80" rx="2"/>
+    <rect x="960" y="96" width="14" height="100" rx="2" fill="#06B6D4"/>
+    <rect x="982" y="112" width="14" height="84" rx="2"/>
+  </g>
+
+  <!-- Flat Polyline Overlay -->
+  <polyline points="857,128 879,112 901,120 923,96 945,106 967,86 989,102" fill="none" stroke="#38BDF8" stroke-width="2" stroke-linejoin="round"/>
+  <circle cx="967" cy="86" r="4" fill="#F8FAFC" stroke="#06B6D4" stroke-width="2"/>
+
+  <!-- Flat Vector Node Graph (Qdrant Dense + Sparse RRF) -->
+  <g stroke="#334155" stroke-width="1.5">
+    <line x1="1034" y1="95" x2="1084" y2="82"/>
+    <line x1="1034" y1="95" x2="1072" y2="142"/>
+    <line x1="1084" y1="82" x2="1124" y2="118"/>
+    <line x1="1072" y1="142" x2="1124" y2="118"/>
+    <line x1="1072" y1="142" x2="1116" y2="178"/>
+    <line x1="1124" y1="118" x2="1116" y2="178"/>
+  </g>
+
+  <!-- Vector Nodes (Solid Fills) -->
+  <circle cx="1034" cy="95" r="7" fill="#6366F1"/>
+  <circle cx="1084" cy="82" r="6" fill="#06B6D4"/>
+  <circle cx="1072" cy="142" r="8" fill="#10B981"/>
+  <circle cx="1124" cy="118" r="7" fill="#38BDF8"/>
+  <circle cx="1116" cy="178" r="5" fill="#6366F1"/>
+
+  <!-- Bottom Axis Line -->
+  <line x1="850" y1="196" x2="1136" y2="196" stroke="#334155" stroke-width="1"/>
+  <text x="850" y="212" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#64748B">384-D BGE + BM25 SPARSE</text>
+  <text x="1136" y="212" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10" fill="#94A3B8">UTC</text>
+</svg>
