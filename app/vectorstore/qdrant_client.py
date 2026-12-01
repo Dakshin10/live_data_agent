@@ -9,8 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from qdrant_client import AsyncQdrantClient, QdrantClient
-from qdrant_client.http.exceptions import UnexpectedResponse
+from qdrant_client import QdrantClient
 
 from app.config import Settings, get_settings
 from app.observability.logging import get_logger
@@ -19,50 +18,24 @@ logger = get_logger(__name__)
 
 _client_singleton: Optional[QdrantClient] = None
 _client_cache_key: Optional[str] = None
-_async_client_singleton: Optional[AsyncQdrantClient] = None
-_async_client_cache_key: Optional[str] = None
 
 
 class QdrantConnectionError(Exception):
     """Raised when communication with Qdrant fails."""
 
 
-def reset_qdrant_client() -> None:
-    """Reset the cached singleton clients (useful for test isolation)."""
-    global _client_singleton, _client_cache_key, _async_client_singleton, _async_client_cache_key
-    _client_singleton = None
-    _client_cache_key = None
-    _async_client_singleton = None
-    _async_client_cache_key = None
-
-
-async def get_async_qdrant_client(
-    settings: Optional[Settings] = None,
-    location: Optional[str] = None,
-) -> Optional[AsyncQdrantClient]:
-    """Return an AsyncQdrantClient for remote Qdrant servers (non-blocking async I/O).
-
-    Returns None when running against local disk embedded storage (which holds a file lock
-    owned by the synchronous QdrantClient).
-    """
-    global _async_client_singleton, _async_client_cache_key
-
-    if location == ":memory:":
-        return AsyncQdrantClient(location=":memory:")
-
-    cfg = settings or get_settings()
-    url = cfg.qdrant_url or f"http://{cfg.qdrant_host}:{cfg.qdrant_port}"
-    if _async_client_singleton is not None and _async_client_cache_key == url:
-        return _async_client_singleton
-
+def collection_supports_sparse(
+    client: QdrantClient,
+    collection_name: str,
+    sparse_name: str = "langchain-sparse",
+) -> bool:
+    """Return True if the Qdrant collection defines the named sparse vector."""
     try:
-        async_client = AsyncQdrantClient(url=url, api_key=cfg.qdrant_api_key, timeout=5.0)
-        await async_client.get_collections()
-        _async_client_singleton = async_client
-        _async_client_cache_key = url
-        return async_client
+        info = client.get_collection(collection_name=collection_name)
+        sparse_params = getattr(info.config.params, "sparse_vectors", None) or {}
+        return sparse_name in sparse_params
     except Exception:
-        return None
+        return False
 
 
 def get_qdrant_client(

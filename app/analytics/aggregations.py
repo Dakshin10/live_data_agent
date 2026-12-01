@@ -7,9 +7,8 @@ without using custom Pydantic schemas.
 
 from __future__ import annotations
 
-import math
 import statistics
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from langchain_core.documents import Document
 
@@ -135,11 +134,12 @@ def calculate_average(
     }
 
 
-def calculate_minimum(
+def _calculate_extremum(
     documents: List[Document],
-    metric: str = "temperature",
+    metric: str,
+    kind: str,
 ) -> Dict[str, Any]:
-    """Find deterministic minimum value and corresponding timestamp."""
+    """Find deterministic minimum or maximum value and corresponding timestamp."""
     unit = get_metric_unit(metric)
     values, points, missing_count = extract_metric_series(documents, metric)
     total_docs = len(documents)
@@ -148,7 +148,7 @@ def calculate_minimum(
         return {
             "metric": metric,
             "unit": unit,
-            "minimum": None,
+            kind: None,
             "recorded_at": None,
             "observation_count": total_docs,
             "valid_count": 0,
@@ -156,18 +156,25 @@ def calculate_minimum(
             "is_empty": True,
         }
 
-    min_point = min(points, key=lambda p: p["value"])
-
+    extremum_point = (min if kind == "minimum" else max)(points, key=lambda p: p["value"])
     return {
         "metric": metric,
         "unit": unit,
-        "minimum": round(min_point["value"], 2),
-        "recorded_at": min_point.get("recorded_at"),
+        kind: round(extremum_point["value"], 2),
+        "recorded_at": extremum_point.get("recorded_at"),
         "observation_count": total_docs,
         "valid_count": len(values),
         "missing_count": missing_count,
         "is_empty": False,
     }
+
+
+def calculate_minimum(
+    documents: List[Document],
+    metric: str = "temperature",
+) -> Dict[str, Any]:
+    """Find deterministic minimum value and corresponding timestamp."""
+    return _calculate_extremum(documents, metric, "minimum")
 
 
 def calculate_maximum(
@@ -175,34 +182,7 @@ def calculate_maximum(
     metric: str = "temperature",
 ) -> Dict[str, Any]:
     """Find deterministic maximum value and corresponding timestamp."""
-    unit = get_metric_unit(metric)
-    values, points, missing_count = extract_metric_series(documents, metric)
-    total_docs = len(documents)
-
-    if not values:
-        return {
-            "metric": metric,
-            "unit": unit,
-            "maximum": None,
-            "recorded_at": None,
-            "observation_count": total_docs,
-            "valid_count": 0,
-            "missing_count": missing_count,
-            "is_empty": True,
-        }
-
-    max_point = max(points, key=lambda p: p["value"])
-
-    return {
-        "metric": metric,
-        "unit": unit,
-        "maximum": round(max_point["value"], 2),
-        "recorded_at": max_point.get("recorded_at"),
-        "observation_count": total_docs,
-        "valid_count": len(values),
-        "missing_count": missing_count,
-        "is_empty": False,
-    }
+    return _calculate_extremum(documents, metric, "maximum")
 
 
 def calculate_statistics(

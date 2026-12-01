@@ -104,49 +104,33 @@ def build_page_content(record: Dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+_PASSTHROUGH_META_FIELDS = (
+    "city", "country", "latitude", "longitude", "elevation", "timezone",
+    "recorded_at", "ingested_at", "ingested_at_epoch",
+    "temperature", "humidity", "precipitation", "rainfall",
+    "wind_speed", "wind_direction", "weather_code", "weather_description",
+    "cloud_cover", "pressure",
+)
+
+
 def build_document_from_record(record: Dict[str, Any]) -> Document:
     """Convert a single normalized record dictionary into a LangChain Document."""
     city_key = record["city_key"]
     recorded_at_epoch = record["recorded_at_epoch"]
     doc_type = record.get("document_type", "observation")
-
     doc_id = generate_deterministic_id(city_key, recorded_at_epoch, doc_type)
-    content = build_page_content(record)
 
-    # Metadata dictionary for Qdrant payload
     metadata: Dict[str, Any] = {
         "id": doc_id,
-        "city": record.get("city"),
         "city_key": city_key,
-        "country": record.get("country"),
-        "latitude": record.get("latitude"),
-        "longitude": record.get("longitude"),
-        "elevation": record.get("elevation"),
-        "timezone": record.get("timezone"),
-        "recorded_at": record.get("recorded_at"),
         "recorded_at_epoch": recorded_at_epoch,
-        "ingested_at": record.get("ingested_at"),
-        "ingested_at_epoch": record.get("ingested_at_epoch"),
-        "temperature": record.get("temperature"),
-        "humidity": record.get("humidity"),
-        "precipitation": record.get("precipitation"),
-        "rainfall": record.get("rainfall"),
-        "wind_speed": record.get("wind_speed"),
-        "wind_direction": record.get("wind_direction"),
-        "weather_code": record.get("weather_code"),
-        "weather_description": record.get("weather_description"),
-        "cloud_cover": record.get("cloud_cover"),
-        "pressure": record.get("pressure"),
+        **{field: record.get(field) for field in _PASSTHROUGH_META_FIELDS},
         "source": record.get("source", "Open-Meteo"),
         "source_type": record.get("source_type", "numerical_weather_prediction"),
         "document_type": doc_type,
     }
 
-    return Document(
-        page_content=content,
-        metadata=metadata,
-        id=doc_id,
-    )
+    return Document(page_content=build_page_content(record), metadata=metadata, id=doc_id)
 
 
 def build_documents_from_records(records: List[Dict[str, Any]]) -> List[Document]:

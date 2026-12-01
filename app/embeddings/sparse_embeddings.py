@@ -8,16 +8,11 @@ into Qdrant-compatible `SparseVector` representations for hybrid dense + sparse 
 from __future__ import annotations
 
 import hashlib
-import math
 import re
 from collections import Counter
 from typing import Dict, List, Optional
 
 from langchain_qdrant import SparseEmbeddings, SparseVector
-
-from app.observability.logging import get_logger
-
-logger = get_logger(__name__)
 
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+(?:[._:-][a-z0-9]+)*")
 _STOP_WORDS = {

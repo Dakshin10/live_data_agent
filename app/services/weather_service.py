@@ -20,7 +20,6 @@ from app.observability.logging import get_logger
 from app.retrieval.retriever import WeatherRetriever
 from app.schemas.response import (
     format_analytics_response,
-    format_rag_response,
     format_weather_response,
 )
 from app.vectorstore.collection_manager import CollectionManager

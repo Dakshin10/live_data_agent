@@ -54,19 +54,29 @@ def validate_freshness(
             "coverage_end": None,
         }
 
-    # Extract all recorded observation epochs and strings
-    epochs: List[int] = []
-    timestamps: List[str] = []
+    # Extract recorded epochs and distinct timestamps in a single O(N) pass
+    latest_epoch: Optional[int] = None
+    earliest_epoch: Optional[int] = None
+    latest_ts: Optional[str] = None
+    earliest_ts: Optional[str] = None
+    seen_timestamps: set[str] = set()
 
     for doc in documents:
-        epoch = doc.metadata.get("recorded_at_epoch")
+        epoch_raw = doc.metadata.get("recorded_at_epoch")
         ts = doc.metadata.get("recorded_at")
-        if epoch is not None:
-            epochs.append(int(epoch))
-        if ts is not None and ts not in timestamps:
-            timestamps.append(ts)
+        if ts is not None:
+            seen_timestamps.add(ts)
+        if epoch_raw is not None:
+            epoch = int(epoch_raw)
+            if latest_epoch is None or epoch >= latest_epoch:
+                latest_epoch = epoch
+                latest_ts = ts
+            if earliest_epoch is None or epoch <= earliest_epoch:
+                earliest_epoch = epoch
+                earliest_ts = ts
 
-    if not epochs:
+    timestamps = sorted(seen_timestamps)
+    if latest_epoch is None or earliest_epoch is None:
         return {
             "has_data": True,
             "is_stale": True,
@@ -79,18 +89,6 @@ def validate_freshness(
             "coverage_start": None,
             "coverage_end": None,
         }
-
-    latest_epoch = max(epochs)
-    earliest_epoch = min(epochs)
-
-    # Find matching ISO timestamp string for latest observation
-    latest_ts: Optional[str] = None
-    earliest_ts: Optional[str] = None
-    for doc in documents:
-        if doc.metadata.get("recorded_at_epoch") == latest_epoch:
-            latest_ts = doc.metadata.get("recorded_at")
-        if doc.metadata.get("recorded_at_epoch") == earliest_epoch:
-            earliest_ts = doc.metadata.get("recorded_at")
 
     # Age of the most recent observation in minutes
     age_seconds = max(0, now_epoch - latest_epoch)
@@ -122,9 +120,6 @@ def validate_freshness(
         warnings.append(
             f"Coverage limitation: Data extends only up to {latest_ts}."
         )
-
-    # Sort source timestamps chronologically
-    timestamps.sort()
 
     return {
         "has_data": True,

@@ -7,16 +7,16 @@ Does not introduce custom Pydantic BaseModel schemas.
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_groq import ChatGroq
 
+from app.chains.guardrails import resolve_weather_term
 from app.config import Settings, get_settings
 from app.observability.logging import get_logger
 
@@ -254,14 +254,34 @@ class QueryUnderstandingChain:
     def _extract_rule_based(self, question: str) -> Dict[str, Any]:
         """Deterministic rule-based extractor for testing or when Groq is unavailable."""
         q_lower = question.lower()
+        tokens = re.findall(r"[a-zA-Z0-9°/]+", q_lower)
+        canonical_terms = {
+            term for tok in tokens if (term := resolve_weather_term(tok)) is not None
+        }
 
-        # 1. Detect metric
-        metric = "temperature"
-        for m in ["humidity", "precipitation", "rainfall", "wind direction", "wind speed", "cloud cover", "pressure"]:
-            if m in q_lower:
-                metric = m
-                break
-        if "weather" in q_lower or "conditions" in q_lower:
+        # 1. Detect metric (matching multi-word phrases and typo-normalized single tokens)
+        explicit_specific = True
+        if "humidity" in canonical_terms or "humid" in canonical_terms:
+            metric = "humidity"
+        elif "precipitation" in canonical_terms:
+            metric = "precipitation"
+        elif canonical_terms & {"rainfall", "rain", "raining", "rainy", "rains", "rained"}:
+            metric = "rainfall"
+        elif "wind direction" in q_lower:
+            metric = "wind direction"
+        elif "wind speed" in q_lower or "windspeed" in canonical_terms:
+            metric = "wind speed"
+        elif "cloud cover" in q_lower or "cloudcover" in canonical_terms:
+            metric = "cloud cover"
+        elif "pressure" in canonical_terms or "barometric" in canonical_terms or "barometer" in canonical_terms:
+            metric = "pressure"
+        elif canonical_terms & {"temperature", "temperatures", "temp", "temps"}:
+            metric = "temperature"
+        else:
+            explicit_specific = False
+            metric = "temperature"
+
+        if not explicit_specific and (canonical_terms & {"weather", "conditions", "condition"}):
             metric = "all"
 
         # 2. Detect intent
@@ -305,8 +325,8 @@ class QueryUnderstandingChain:
         found_cities: List[str] = []
         for c in known_cities:
             if re.search(rf"\b{c}\b", q_lower):
-                # Capitalize canonically
-                found_cities.append(c.capitalize())
+                # Capitalize canonically (preserves multi-word names like "New York")
+                found_cities.append(c.title())
 
         # If no known city matched, inspect prepositional city patterns: "in <City>", "for <City>", "at <City>"
         if not found_cities:
@@ -366,13 +386,3 @@ class QueryUnderstandingChain:
         raw_extracted = self._extract_rule_based(question)
         logger.info_ctx("Parsed query using rule-based engine", extracted=raw_extracted)
         return validate_extracted_query(raw_extracted, question, reference_dt)
-
-    def understand_query(
-        self,
-        question: str,
-        chat_history: Optional[List[BaseMessage]] = None,
-        reference_dt: Optional[datetime] = None,
-    ) -> Dict[str, Any]:
-        """Synchronous wrapper for query understanding."""
-        import asyncio
-        return asyncio.run(self.aunderstand_query(question, chat_history, reference_dt))

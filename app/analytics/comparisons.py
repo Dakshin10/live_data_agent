@@ -7,7 +7,6 @@ Does not introduce custom Pydantic schemas.
 
 from __future__ import annotations
 
-import math
 import statistics
 from typing import Any, Dict, List, Optional
 
@@ -20,9 +19,6 @@ from app.analytics.aggregations import (
     extract_metric_series,
     get_metric_unit,
 )
-from app.observability.logging import get_logger
-
-logger = get_logger(__name__)
 
 
 def calculate_percentage_change(initial: float, final: float) -> Optional[float]:
@@ -45,19 +41,16 @@ def compare_cities(
     city_summaries: Dict[str, Any] = {}
 
     for city, docs in city_docs_map.items():
-        avg_res = calculate_average(docs, metric)
-        min_res = calculate_minimum(docs, metric)
-        max_res = calculate_maximum(docs, metric)
-
+        values, _, _ = extract_metric_series(docs, metric)
         city_summaries[city] = {
             "city": city,
             "metric": metric,
             "unit": unit,
-            "average": avg_res.get("average"),
-            "minimum": min_res.get("minimum"),
-            "maximum": max_res.get("maximum"),
+            "average": round(sum(values) / len(values), 2) if values else None,
+            "minimum": round(min(values), 2) if values else None,
+            "maximum": round(max(values), 2) if values else None,
             "observation_count": len(docs),
-            "valid_count": avg_res.get("valid_count", 0),
+            "valid_count": len(values),
         }
 
     # If exactly two cities, calculate comparative delta
@@ -194,22 +187,12 @@ def detect_anomalies(
     anomalies: List[Dict[str, Any]] = []
     for pt in points:
         v = pt["value"]
-        if v > upper_bound:
-            z_score = round((v - mean_val) / std_val, 2)
+        if v > upper_bound or v < lower_bound:
             anomalies.append({
                 "value": round(v, 2),
-                "type": "unusually_high",
+                "type": "unusually_high" if v > upper_bound else "unusually_low",
                 "recorded_at": pt.get("recorded_at"),
-                "z_score": z_score,
-                "unit": unit,
-            })
-        elif v < lower_bound:
-            z_score = round((v - mean_val) / std_val, 2)
-            anomalies.append({
-                "value": round(v, 2),
-                "type": "unusually_low",
-                "recorded_at": pt.get("recorded_at"),
-                "z_score": z_score,
+                "z_score": round((v - mean_val) / std_val, 2),
                 "unit": unit,
             })
 

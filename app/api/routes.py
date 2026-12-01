@@ -16,7 +16,6 @@ from fastapi.responses import StreamingResponse
 
 from app.clients.open_meteo import CityNotFoundError, OpenMeteoError
 from app.observability.logging import get_logger
-from app.schemas.response import format_error_response
 from app.services.weather_service import WeatherService
 
 logger = get_logger(__name__)
@@ -93,26 +92,34 @@ async def get_weather_history(
 # ------------------------------------------------------------------------------
 # 4. RAG Query Endpoint
 # ------------------------------------------------------------------------------
-@router.post("/rag/query", status_code=status.HTTP_200_OK)
-async def query_rag(
-    payload: Dict[str, Any] = Body(...),
-    service: WeatherService = Depends(get_weather_service),
-) -> Dict[str, Any]:
-    """Answer natural-language weather inquiries using the grounded RAG pipeline."""
+def _parse_rag_payload(payload: Dict[str, Any]) -> tuple[str, Optional[str], Optional[List[Dict[str, str]]]]:
+    """Validate and extract question, conversation_id, and history from a RAG payload."""
     question = payload.get("question") or payload.get("query")
     if not question or not str(question).strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Request body must include a non-empty 'question' or 'query' field.",
         )
-
     conversation_id = payload.get("conversation_id")
     raw_history = payload.get("conversation_history")
-    history = raw_history if isinstance(raw_history, list) else None
+    return (
+        str(question).strip(),
+        str(conversation_id) if conversation_id else None,
+        raw_history if isinstance(raw_history, list) else None,
+    )
+
+
+@router.post("/rag/query", status_code=status.HTTP_200_OK)
+async def query_rag(
+    payload: Dict[str, Any] = Body(...),
+    service: WeatherService = Depends(get_weather_service),
+) -> Dict[str, Any]:
+    """Answer natural-language weather inquiries using the grounded RAG pipeline."""
+    question, conversation_id, history = _parse_rag_payload(payload)
     try:
         return await service.query_rag(
-            question=str(question).strip(),
-            conversation_id=str(conversation_id) if conversation_id else None,
+            question=question,
+            conversation_id=conversation_id,
             conversation_history=history,
         )
     except Exception as exc:
@@ -131,24 +138,15 @@ async def query_rag_stream(
     service: WeatherService = Depends(get_weather_service),
 ) -> StreamingResponse:
     """Stream grounded RAG tokens (plain text or SSE with final metadata event)."""
-    question = payload.get("question") or payload.get("query")
-    if not question or not str(question).strip():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Request body must include a non-empty 'question' or 'query' field.",
-        )
-
-    conversation_id = payload.get("conversation_id")
-    raw_history = payload.get("conversation_history")
-    history = raw_history if isinstance(raw_history, list) else None
+    question, conversation_id, history = _parse_rag_payload(payload)
     use_sse = (format == "sse") or ("text/event-stream" in request.headers.get("accept", ""))
 
     if use_sse:
         async def sse_generator():
             try:
                 async for event in service.astream_rag_events(
-                    question=str(question).strip(),
-                    conversation_id=str(conversation_id) if conversation_id else None,
+                    question=question,
+                    conversation_id=conversation_id,
                     conversation_history=history,
                 ):
                     yield f"event: {event['type']}\ndata: {json.dumps(event['data'], default=str)}\n\n"
@@ -161,8 +159,8 @@ async def query_rag_stream(
     async def token_generator():
         try:
             async for chunk in service.astream_rag(
-                question=str(question).strip(),
-                conversation_id=str(conversation_id) if conversation_id else None,
+                question=question,
+                conversation_id=conversation_id,
                 conversation_history=history,
             ):
                 yield chunk

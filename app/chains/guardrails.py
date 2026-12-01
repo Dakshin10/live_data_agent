@@ -65,15 +65,43 @@ _CODE_GEN_PATTERNS = [
 
 # 3. Core meteorological domain keywords
 _WEATHER_KEYWORDS = {
-    "weather", "temperature", "temp", "temps", "humidity", "rain", "rainfall",
-    "precipitation", "wind", "winds", "windy", "gust", "cloud", "clouds",
-    "cloudy", "overcast", "pressure", "barometric", "forecast", "climate",
-    "hot", "hotter", "hottest", "cold", "colder", "coldest", "warm", "warmer",
-    "cool", "cooler", "drizzle", "storm", "thunderstorm", "fog", "mist",
-    "clear", "sunny", "breeze", "monsoon", "wet", "wettest", "dry", "driest",
-    "celsius", "centigrade", "fahrenheit", "hpa", "km/h", "mm", "meteorological",
-    "conditions", "condition",
+    "weather", "temperature", "temperatures", "temp", "temps", "humidity", "humid",
+    "rain", "rainfall", "raining", "rainy", "rains", "rained",
+    "precipitation", "wind", "winds", "windy", "windspeed", "gust", "gusts", "gusty",
+    "cloud", "clouds", "cloudy", "cloudcover", "overcast", "pressure", "barometric",
+    "barometer", "forecast", "forecasts", "forecasting", "climate", "climates",
+    "hot", "hotter", "hottest", "cold", "colder", "coldest", "warm", "warmer", "warmest",
+    "cool", "cooler", "coolest", "chilly", "freezing", "freeze", "frost", "icy",
+    "drizzle", "drizzling", "drizzly", "storm", "storms", "stormy",
+    "thunderstorm", "thunderstorms", "fog", "foggy", "mist", "misty",
+    "clear", "sunny", "sunshine", "breeze", "breezes", "breezy", "monsoon", "monsoons",
+    "snow", "snowy", "snowing", "snowfall", "hail", "heatwave", "dewpoint",
+    "wet", "wettest", "dry", "driest", "celsius", "centigrade", "fahrenheit",
+    "hpa", "km/h", "mm", "meteorological", "meteorology", "thermometer",
+    "hygrometer", "anemometer", "conditions", "condition",
 }
+
+# Unambiguous common misspellings beyond single-edit distance
+_WEATHER_TYPO_ALIASES: Dict[str, str] = {
+    "wheater": "weather",
+    "wethr": "weather",
+    "humidy": "humidity",
+    "farenheight": "fahrenheit",
+    "windspeeds": "windspeed",
+}
+
+# Longer domain keywords safe for bounded typo tolerance (Damerau-Levenshtein)
+_FUZZY_TARGETS_DIST1 = (
+    "weather", "humidity", "rainfall", "forecast", "pressure",
+    "celsius", "monsoon", "climate", "drizzle", "cloudy",
+    "clouds", "overcast", "snowfall", "heatwave",
+)
+_FUZZY_TARGETS_DIST2 = (
+    "temperature", "temperatures", "precipitation", "meteorological",
+    "meteorology", "thunderstorm", "thunderstorms", "fahrenheit",
+    "centigrade", "barometric", "thermometer", "windspeed", "cloudcover",
+)
+_FUZZY_EXCLUSIONS = {"humility", "overcoat", "clods"}
 
 # Analytical / follow-up keywords valid only alongside weather context or history
 _ANALYTICS_KEYWORDS = {
@@ -82,6 +110,63 @@ _ANALYTICS_KEYWORDS = {
     "anomaly", "anomalies", "unusual", "summary", "summarize", "overview",
     "history", "historical", "latest", "current", "now", "today", "yesterday",
 }
+
+
+def _damerau_levenshtein(a: str, b: str) -> int:
+    """Compute Optimal String Alignment (restricted Damerau-Levenshtein) edit distance."""
+    la, lb = len(a), len(b)
+    if a == b:
+        return 0
+    if la == 0:
+        return lb
+    if lb == 0:
+        return la
+
+    prev2 = list(range(lb + 1))
+    prev1 = list(range(lb + 1))
+    for i in range(1, la + 1):
+        curr = [i] + [0] * lb
+        ai = a[i - 1]
+        for j in range(1, lb + 1):
+            cost = 0 if ai == b[j - 1] else 1
+            best = min(prev1[j] + 1, curr[j - 1] + 1, prev1[j - 1] + cost)
+            if i > 1 and j > 1 and ai == b[j - 2] and a[i - 2] == b[j - 1]:
+                best = min(best, prev2[j - 2] + 1)
+            curr[j] = best
+        prev2, prev1 = prev1, curr
+    return prev1[lb]
+
+
+def _shares_initial_or_transposed_start(token: str, target: str) -> bool:
+    """Require matching first char or transposed first two chars to prevent unrelated-word collisions."""
+    if token[0] == target[0]:
+        return True
+    return len(token) >= 2 and len(target) >= 2 and token[:2] == target[1] + target[0]
+
+
+def resolve_weather_term(token: str) -> Optional[str]:
+    """Return canonical weather keyword if token matches exactly or via bounded typo tolerance."""
+    clean = token.strip().lower()
+    if not clean:
+        return None
+    if clean in _WEATHER_KEYWORDS:
+        return clean
+    if clean in _WEATHER_TYPO_ALIASES:
+        return _WEATHER_TYPO_ALIASES[clean]
+    if not clean.isalpha() or clean in _FUZZY_EXCLUSIONS:
+        return None
+
+    for targets, min_len, max_dist in ((_FUZZY_TARGETS_DIST1, 5, 1), (_FUZZY_TARGETS_DIST2, 7, 2)):
+        if len(clean) >= min_len:
+            for target in targets:
+                if (
+                    abs(len(clean) - len(target)) <= max_dist
+                    and _shares_initial_or_transposed_start(clean, target)
+                    and _damerau_levenshtein(clean, target) <= max_dist
+                ):
+                    return target
+
+    return None
 
 # Output leak / code fence patterns
 _OUTPUT_CODE_PATTERNS = [
@@ -163,7 +248,9 @@ def validate_input_guardrail(
 
     # Check 3: Weather domain relevance
     tokens = set(re.findall(r"[a-zA-Z0-9°/]+", sanitized.lower()))
-    has_weather_term = bool(tokens & _WEATHER_KEYWORDS)
+    has_weather_term = any(resolve_weather_term(tok) is not None for tok in tokens) or bool(
+        re.search(r"°\s*[cf]\b", sanitized.lower())
+    )
 
     # Allow multi-turn follow-ups (e.g. "what about yesterday?", "and Mumbai?") when history exists
     has_history = bool(chat_history)

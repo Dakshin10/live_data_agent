@@ -17,6 +17,20 @@ from app.retrieval.retriever import WeatherRetriever
 logger = get_logger(__name__)
 
 
+def _collect_cities(
+    city: Optional[str],
+    comparison_city: Optional[str],
+    cities: List[str],
+) -> List[str]:
+    """Combine and deduplicate target cities while preserving order."""
+    raw = [c for c in [city, comparison_city, *cities] if c]
+    return list(dict.fromkeys(raw))
+
+
+def _flatten_partitioned(partitioned: Dict[str, List[Document]]) -> List[Document]:
+    return [doc for docs in partitioned.values() for doc in docs]
+
+
 class QueryRouter:
     """Routes structured query intents to the appropriate retrieval execution path."""
 
@@ -28,22 +42,15 @@ class QueryRouter:
         parsed_query: Dict[str, Any],
         top_k: int = 5,
     ) -> Dict[str, Any]:
-        """Dispatch query intent to optimal retrieval strategy.
-
-        Supported intents:
-        - latest: direct payload sort on recorded_at_epoch
-        - historical / average / minimum / maximum: timestamp range retrieval
-        - comparison: multi-city historical retrieval
-        - ranking: multi-city retrieval across available cities
-        - semantic / summary / anomaly detection: vector similarity search with filters
-        """
+        """Dispatch query intent to optimal retrieval strategy."""
         intent = parsed_query.get("intent", "semantic")
         city = parsed_query.get("city")
         comparison_city = parsed_query.get("comparison_city")
         cities = parsed_query.get("cities") or []
         start_epoch = parsed_query.get("start_epoch")
         end_epoch = parsed_query.get("end_epoch")
-        question = parsed_query.get("question", "")
+        question = parsed_query.get("question") or parsed_query.get("raw_question") or ""
+        unique_cities = _collect_cities(city, comparison_city, cities)
 
         logger.info_ctx(
             f"Routing query with intent '{intent}'",
@@ -53,91 +60,46 @@ class QueryRouter:
         )
 
         # 1. Latest Reading Intent (single or multi-city)
-        if intent == "latest":
-            target_cities = [c for c in ([city] if city else []) + ([comparison_city] if comparison_city else []) + (cities or []) if c]
-            # Deduplicate preserving order
-            unique_cities = list(dict.fromkeys(target_cities))
-
+        if intent == "latest" and unique_cities:
             if len(unique_cities) > 1:
-                all_docs: List[Document] = []
-                partitioned_dict: Dict[str, List[Document]] = {}
-                for c in unique_cities:
-                    d = self.retriever.get_latest_reading(city=c)
-                    if d:
-                        all_docs.append(d)
-                        partitioned_dict[c] = [d]
+                partitioned_dict = {
+                    c: [d]
+                    for c in unique_cities
+                    if (d := self.retriever.get_latest_reading(city=c)) is not None
+                }
                 return {
                     "strategy": "latest_multi_city",
                     "intent": intent,
-                    "documents": all_docs,
+                    "documents": _flatten_partitioned(partitioned_dict),
                     "partitioned_documents": partitioned_dict,
                 }
-            elif unique_cities:
-                single_city = unique_cities[0]
-                doc = self.retriever.get_latest_reading(city=single_city)
-                docs = [doc] if doc else []
-                return {
-                    "strategy": "latest_reading",
-                    "intent": intent,
-                    "documents": docs,
-                    "partitioned_documents": {single_city: docs} if docs else {},
-                }
+            single_city = unique_cities[0]
+            doc = self.retriever.get_latest_reading(city=single_city)
+            docs = [doc] if doc else []
+            return {
+                "strategy": "latest_reading",
+                "intent": intent,
+                "documents": docs,
+                "partitioned_documents": {single_city: docs} if docs else {},
+            }
 
-        # 2. Comparison Intent
-        if intent == "comparison":
-            target_cities: List[str] = []
-            if city:
-                target_cities.append(city)
-            if comparison_city:
-                target_cities.append(comparison_city)
-            for c in cities:
-                if c not in target_cities:
-                    target_cities.append(c)
-
+        # 2. Comparison & Ranking Intents
+        if intent in ("comparison", "ranking"):
+            target_cities = unique_cities if intent == "comparison" else (cities or ([city] if city else self.retriever.get_indexed_cities()))
             partitioned = self.retriever.get_multi_city_readings(
                 cities=target_cities,
                 start_epoch=start_epoch,
                 end_epoch=end_epoch,
             )
-            all_docs: List[Document] = []
-            for city_docs in partitioned.values():
-                all_docs.extend(city_docs)
-
             return {
-                "strategy": "multi_city_comparison",
+                "strategy": "multi_city_comparison" if intent == "comparison" else "multi_city_ranking",
                 "intent": intent,
-                "documents": all_docs,
+                "documents": _flatten_partitioned(partitioned),
                 "partitioned_documents": partitioned,
             }
 
-        # 3. Ranking Intent
-        if intent == "ranking":
-            target_cities = cities or ([city] if city else [])
-            if not target_cities:
-                target_cities = self.retriever.get_indexed_cities()
-
-            partitioned = self.retriever.get_multi_city_readings(
-                cities=target_cities,
-                start_epoch=start_epoch,
-                end_epoch=end_epoch,
-            )
-            all_docs = []
-            for city_docs in partitioned.values():
-                all_docs.extend(city_docs)
-
-            return {
-                "strategy": "multi_city_ranking",
-                "intent": intent,
-                "documents": all_docs,
-                "partitioned_documents": partitioned,
-            }
-
-        # 4. Historical, Statistical, Summary, or Anomaly Detection Intent
-        if intent in ("historical", "average", "minimum", "maximum", "summary", "anomaly detection"):
-            target_cities = [c for c in ([city] if city else []) + ([comparison_city] if comparison_city else []) + (cities or []) if c]
-            unique_cities = list(dict.fromkeys(target_cities))
-
-            # Use hourly/daily rollup collection when summarizing long (>7 day) windows
+        # 3. Historical, Statistical, Summary, or Anomaly Detection Intent
+        if intent in ("historical", "average", "minimum", "maximum", "summary", "anomaly detection") and unique_cities:
             use_rollups = (
                 intent in ("summary", "historical")
                 and start_epoch is not None
@@ -155,37 +117,35 @@ class QueryRouter:
                     document_type=doc_type,
                     collection_name=target_coll,
                 )
-                all_docs = [d for city_docs in partitioned.values() for d in city_docs]
                 return {
                     "strategy": "multi_city_historical",
                     "intent": intent,
-                    "documents": all_docs,
+                    "documents": _flatten_partitioned(partitioned),
                     "partitioned_documents": partitioned,
                 }
-            elif unique_cities:
-                single_city = unique_cities[0]
+
+            single_city = unique_cities[0]
+            docs = self.retriever.get_historical_readings(
+                city=single_city,
+                start_epoch=start_epoch,
+                end_epoch=end_epoch,
+                document_type=doc_type,
+                collection_name=target_coll,
+            )
+            if not docs and use_rollups:
                 docs = self.retriever.get_historical_readings(
                     city=single_city,
                     start_epoch=start_epoch,
                     end_epoch=end_epoch,
-                    document_type=doc_type,
-                    collection_name=target_coll,
                 )
-                # Fall back to observations if rollups aren't populated for that long window
-                if not docs and use_rollups:
-                    docs = self.retriever.get_historical_readings(
-                        city=single_city,
-                        start_epoch=start_epoch,
-                        end_epoch=end_epoch,
-                    )
-                return {
-                    "strategy": "historical_time_range",
-                    "intent": intent,
-                    "documents": docs,
-                    "partitioned_documents": {single_city: docs},
-                }
+            return {
+                "strategy": "historical_time_range",
+                "intent": intent,
+                "documents": docs,
+                "partitioned_documents": {single_city: docs},
+            }
 
-        # 5. Semantic / Hybrid Search Fallback
+        # 4. Semantic / Hybrid Search Fallback
         search_query = question or (f"Weather in {city}" if city else "Current weather")
         docs = self.retriever.semantic_search(
             query=search_query,

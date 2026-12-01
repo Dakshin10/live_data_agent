@@ -5,34 +5,7 @@ Ensures strict dictionary schemas without creating custom Pydantic BaseModel cla
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
-
-
-def format_rag_response(
-    answer: str,
-    city: Optional[str] = None,
-    metric: Optional[str] = None,
-    intent: Optional[str] = None,
-    source_timestamps: Optional[List[str]] = None,
-    retrieved_document_ids: Optional[List[str]] = None,
-    analytics: Optional[Dict[str, Any]] = None,
-    freshness: Optional[Dict[str, Any]] = None,
-    warnings: Optional[List[str]] = None,
-    latency_ms: float = 0.0,
-) -> Dict[str, Any]:
-    """Build the standardized RAG query response dictionary."""
-    return {
-        "answer": answer,
-        "city": city,
-        "metric": metric,
-        "intent": intent,
-        "source_timestamps": source_timestamps or [],
-        "retrieved_document_ids": retrieved_document_ids or [],
-        "analytics": analytics or {},
-        "freshness": freshness or {},
-        "warnings": warnings or [],
-        "latency_ms": round(latency_ms, 2),
-    }
+from typing import Any, Dict, Optional
 
 
 def format_weather_response(
@@ -60,17 +33,4 @@ def format_analytics_response(
         "operation": operation,
         "metric": metric,
         "results": data,
-    }
-
-
-def format_error_response(
-    error: str,
-    status_code: int = 400,
-    details: Optional[Any] = None,
-) -> Dict[str, Any]:
-    """Build a standardized API error response dictionary."""
-    return {
-        "error": error,
-        "status_code": status_code,
-        "details": details or {},
     }

@@ -2,7 +2,7 @@
 
 Transforms raw Open-Meteo API payloads into validated, standardized Python dictionaries.
 Ensures strict UTC timestamp normalization, bounds validation, missing value preservation,
-and meteorological code mapping without introducing custom Pydantic schemas.
+and meteorological code mapping 
 """
 
 from __future__ import annotations
@@ -177,16 +177,22 @@ def normalize_weather_response(
     elevation = city_metadata.get("elevation", raw_response.get("elevation"))
     tz_name = city_metadata.get("timezone", raw_response.get("timezone", "UTC"))
 
-    # Extract hourly metric arrays
-    temps = hourly.get("temperature_2m", [None] * record_count)
-    humidities = hourly.get("relative_humidity_2m", [None] * record_count)
-    precipitations = hourly.get("precipitation", [None] * record_count)
-    rains = hourly.get("rain", [None] * record_count)
-    wind_speeds = hourly.get("wind_speed_10m", [None] * record_count)
-    wind_directions = hourly.get("wind_direction_10m", [None] * record_count)
+    # Extract hourly metric arrays once via mapping
+    metric_field_map = (
+        ("temperature_2m", "temperature"),
+        ("relative_humidity_2m", "humidity"),
+        ("precipitation", "precipitation"),
+        ("rain", "rainfall"),
+        ("wind_speed_10m", "wind_speed"),
+        ("wind_direction_10m", "wind_direction"),
+        ("cloud_cover", "cloud_cover"),
+        ("pressure_msl", "pressure"),
+    )
+    metric_arrays = {
+        norm_key: hourly.get(api_key)
+        for api_key, norm_key in metric_field_map
+    }
     weather_codes = hourly.get("weather_code", [None] * record_count)
-    cloud_covers = hourly.get("cloud_cover", [None] * record_count)
-    pressures = hourly.get("pressure_msl", [None] * record_count)
 
     normalized_records: List[Dict[str, Any]] = []
 
@@ -226,16 +232,12 @@ def normalize_weather_response(
             "recorded_at_epoch": recorded_at_epoch,
             "ingested_at": ingested_at,
             "ingested_at_epoch": ingested_at_epoch,
-            "temperature": validate_metric_range("temperature", temps[i]),
-            "humidity": validate_metric_range("humidity", humidities[i]),
-            "precipitation": validate_metric_range("precipitation", precipitations[i]),
-            "rainfall": validate_metric_range("rainfall", rains[i]),
-            "wind_speed": validate_metric_range("wind_speed", wind_speeds[i]),
-            "wind_direction": validate_metric_range("wind_direction", wind_directions[i]),
+            **{
+                norm_key: validate_metric_range(norm_key, arr[i] if arr is not None else None)
+                for norm_key, arr in metric_arrays.items()
+            },
             "weather_code": valid_code,
             "weather_description": get_weather_description(valid_code),
-            "cloud_cover": validate_metric_range("cloud_cover", cloud_covers[i]),
-            "pressure": validate_metric_range("pressure", pressures[i]),
             "source": "Open-Meteo",
             "source_type": "numerical_weather_prediction",
             "document_type": effective_doc_type,

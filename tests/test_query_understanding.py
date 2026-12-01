@@ -116,6 +116,20 @@ async def test_query_understanding_chain_rule_based_fallback():
     assert res3["intent"] == "comparison"
     assert res3["metric"] == "humidity"
 
+    # Typo resilience in rule-based extraction
+    res4 = await chain.aunderstand_query("what is the current wheather at chennai")
+    assert res4["city"] == "Chennai"
+    assert res4["metric"] == "all"
+    assert res4["intent"] == "latest"
+
+    res5 = await chain.aunderstand_query("what is the current humdity at chennai")
+    assert res5["city"] == "Chennai"
+    assert res5["metric"] == "humidity"
+    assert res5["intent"] == "latest"
+
+    res6 = await chain.aunderstand_query("what is the current weather in new york")
+    assert res6["city"] == "New York"
+
 
 @pytest.mark.asyncio
 async def test_query_understanding_chain_with_mock_llm():

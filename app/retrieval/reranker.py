@@ -76,15 +76,10 @@ class WeatherReranker:
         now_epoch = int(time.time())
         scored_docs: List[tuple[float, Document]] = []
 
-        # Find maximum timestamp in candidate pool to normalize recency
-        max_epoch = max(
-            (doc.metadata.get("recorded_at_epoch") or 0 for doc in documents),
-            default=now_epoch,
-        )
-        min_epoch = min(
-            (doc.metadata.get("recorded_at_epoch") or 0 for doc in documents),
-            default=0,
-        )
+        # Find epoch bounds in a single pass to normalize recency
+        epochs = [doc.metadata.get("recorded_at_epoch") or 0 for doc in documents]
+        max_epoch = max(epochs, default=now_epoch)
+        min_epoch = min(epochs, default=0)
         epoch_range = max(1, max_epoch - min_epoch)
 
         for doc in documents:

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.messages import BaseMessage
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.runnables import RunnableLambda
@@ -204,6 +204,56 @@ class AnswerGenerationChain:
 
         return "No weather data was found matching your query."
 
+    def _prepare_generation(
+        self,
+        question: str,
+        context_documents: List[Any],
+        analytics: Dict[str, Any],
+        freshness: Dict[str, Any],
+        intent: str,
+        city: Optional[str],
+        chat_history: Optional[List[BaseMessage]],
+        run_name: str,
+        tags: List[str],
+    ) -> tuple[Dict[str, Any], Any, Dict[str, Any]]:
+        """Build shared LCEL prompt payload, deterministic fallback chain, and tracing config."""
+        chain_input = {
+            "question": question,
+            "chat_history": chat_history or [],
+            "context_text": format_context_documents(context_documents),
+            "analytics_text": json.dumps(analytics, indent=2),
+            "is_stale": freshness.get("is_stale", False),
+            "warnings_text": "; ".join(freshness.get("warnings", [])) or "None",
+            "source_timestamps_text": ", ".join(freshness.get("source_timestamps", [])) or "None",
+        }
+        fallback_runnable = RunnableLambda(
+            lambda _: self._generate_template_fallback(
+                question=question,
+                intent=intent,
+                city=city,
+                analytics=analytics,
+                freshness=freshness,
+                documents=context_documents,
+            )
+        )
+        run_config = {
+            "run_name": run_name,
+            "tags": tags,
+            "metadata": {
+                "city": city or "unknown",
+                "intent": intent,
+                "is_stale": freshness.get("is_stale", False),
+                "doc_count": len(context_documents),
+            },
+        }
+        resilient_chain = None
+        if self.llm is not None:
+            primary = self.prompt | self.llm | StrOutputParser()
+            if hasattr(primary, "with_retry"):
+                primary = primary.with_retry(stop_after_attempt=2)
+            resilient_chain = primary.with_fallbacks([fallback_runnable])
+        return chain_input, resilient_chain, run_config
+
     async def agenerate_answer(
         self,
         question: str,
@@ -215,64 +265,27 @@ class AnswerGenerationChain:
         chat_history: Optional[List[BaseMessage]] = None,
     ) -> str:
         """Generate a grounded natural-language answer using LCEL chain with fallback and LangSmith tracing."""
-        history = chat_history or []
-
         if not context_documents and not analytics:
             return "I could not find any weather records matching your query. Please specify a supported city or adjust the time window."
 
-        # Deterministic grounded fallback runnable
-        fallback_runnable = RunnableLambda(
-            lambda _: self._generate_template_fallback(
-                question=question,
-                intent=intent,
-                city=city,
-                analytics=analytics,
-                freshness=freshness,
-                documents=context_documents,
-            )
+        chain_input, resilient_chain, run_config = self._prepare_generation(
+            question=question,
+            context_documents=context_documents,
+            analytics=analytics,
+            freshness=freshness,
+            intent=intent,
+            city=city,
+            chat_history=chat_history,
+            run_name="GroundedAnswerGeneration",
+            tags=["production", "weather-rag", f"intent:{intent}"],
         )
 
-        context_text = format_context_documents(context_documents)
-        analytics_text = json.dumps(analytics, indent=2)
-        warnings_text = "; ".join(freshness.get("warnings", [])) or "None"
-        source_ts_text = ", ".join(freshness.get("source_timestamps", [])) or "None"
-
-        chain_input = {
-            "question": question,
-            "chat_history": history,
-            "context_text": context_text,
-            "analytics_text": analytics_text,
-            "is_stale": freshness.get("is_stale", False),
-            "warnings_text": warnings_text,
-            "source_timestamps_text": source_ts_text,
-        }
-
-        # LangSmith production tracing configuration
-        run_config = {
-            "run_name": "GroundedAnswerGeneration",
-            "tags": ["production", "weather-rag", f"intent:{intent}"],
-            "metadata": {
-                "city": city or "unknown",
-                "intent": intent,
-                "is_stale": freshness.get("is_stale", False),
-                "doc_count": len(context_documents),
-            },
-        }
-
-        if self.llm is not None:
+        if resilient_chain is not None:
             try:
-                # Compose resilient LCEL chain with retries and automatic deterministic fallback
-                primary_chain = self.prompt | self.llm | StrOutputParser()
-                if hasattr(primary_chain, "with_retry"):
-                    primary_chain = primary_chain.with_retry(stop_after_attempt=2)
-                resilient_chain = primary_chain.with_fallbacks([fallback_runnable])
                 answer = await resilient_chain.ainvoke(chain_input, config=run_config)
                 return str(answer).strip()
             except Exception as exc:
-                logger.warning_ctx(
-                    f"LCEL chain execution triggered fallback: {exc}",
-                    error=str(exc),
-                )
+                logger.warning_ctx(f"LCEL chain execution triggered fallback: {exc}", error=str(exc))
 
         return self._generate_template_fallback(
             question=question,
@@ -294,45 +307,20 @@ class AnswerGenerationChain:
         chat_history: Optional[List[BaseMessage]] = None,
     ):
         """Asynchronously stream answer tokens in real-time."""
-        history = chat_history or []
-        context_text = format_context_documents(context_documents)
-        analytics_text = json.dumps(analytics, indent=2)
-        warnings_text = "; ".join(freshness.get("warnings", [])) or "None"
-        source_ts_text = ", ".join(freshness.get("source_timestamps", [])) or "None"
-
-        chain_input = {
-            "question": question,
-            "chat_history": history,
-            "context_text": context_text,
-            "analytics_text": analytics_text,
-            "is_stale": freshness.get("is_stale", False),
-            "warnings_text": warnings_text,
-            "source_timestamps_text": source_ts_text,
-        }
-
-        run_config = {
-            "run_name": "StreamingAnswerGeneration",
-            "tags": ["production", "streaming", f"intent:{intent}"],
-            "metadata": {"city": city or "unknown", "intent": intent},
-        }
-
-        fallback_runnable = RunnableLambda(
-            lambda _: self._generate_template_fallback(
-                question=question,
-                intent=intent,
-                city=city,
-                analytics=analytics,
-                freshness=freshness,
-                documents=context_documents,
-            )
+        chain_input, resilient_chain, run_config = self._prepare_generation(
+            question=question,
+            context_documents=context_documents,
+            analytics=analytics,
+            freshness=freshness,
+            intent=intent,
+            city=city,
+            chat_history=chat_history,
+            run_name="StreamingAnswerGeneration",
+            tags=["production", "streaming", f"intent:{intent}"],
         )
 
-        if self.llm is not None:
+        if resilient_chain is not None:
             try:
-                chain = self.prompt | self.llm | StrOutputParser()
-                if hasattr(chain, "with_retry"):
-                    chain = chain.with_retry(stop_after_attempt=2)
-                resilient_chain = chain.with_fallbacks([fallback_runnable])
                 async for chunk in resilient_chain.astream(chain_input, config=run_config):
                     if chunk:
                         yield chunk
@@ -340,8 +328,7 @@ class AnswerGenerationChain:
             except Exception as exc:
                 logger.warning_ctx(f"Streaming failed, falling back to static output: {exc}")
 
-        # Static fallback if streaming fails
-        fallback_text = self._generate_template_fallback(
+        yield self._generate_template_fallback(
             question=question,
             intent=intent,
             city=city,
@@ -349,4 +336,3 @@ class AnswerGenerationChain:
             freshness=freshness,
             documents=context_documents,
         )
-        yield fallback_text

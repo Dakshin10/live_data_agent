@@ -20,6 +20,7 @@ from app.config import Settings, get_settings
 from app.embeddings.embedding_model import get_embedding_model
 from app.embeddings.sparse_embeddings import get_sparse_embedding_model
 from app.observability.logging import get_logger
+from app.vectorstore.qdrant_client import collection_supports_sparse
 
 logger = get_logger(__name__)
 
@@ -42,15 +43,6 @@ class QdrantWeatherIndexer:
         self.embedding_model = embedding_model or get_embedding_model(self.settings)
         self.sparse_embedding_model = sparse_embedding_model or get_sparse_embedding_model()
         self.batch_size = batch_size
-
-    def _collection_supports_sparse(self, collection_name: str) -> bool:
-        """Check whether the target Qdrant collection has the sparse vector field configured."""
-        try:
-            info = self.client.get_collection(collection_name=collection_name)
-            sparse_params = getattr(info.config.params, "sparse_vectors", None) or {}
-            return self.SPARSE_VECTOR_NAME in sparse_params
-        except Exception:
-            return False
 
     def upsert_documents(
         self,
@@ -76,7 +68,7 @@ class QdrantWeatherIndexer:
         total_docs = len(documents)
         upserted_count = 0
         start_time = time.perf_counter()
-        use_sparse = self._collection_supports_sparse(target_collection)
+        use_sparse = collection_supports_sparse(self.client, target_collection, self.SPARSE_VECTOR_NAME)
 
         logger.info_ctx(
             f"Starting indexing of {total_docs} documents into '{target_collection}'",

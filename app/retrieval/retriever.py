@@ -35,7 +35,7 @@ from app.retrieval.filters import (
     point_to_document,
 )
 from app.retrieval.reranker import WeatherReranker, reciprocal_rank_fusion
-from app.vectorstore.qdrant_client import get_qdrant_client
+from app.vectorstore.qdrant_client import collection_supports_sparse, get_qdrant_client
 
 logger = get_logger(__name__)
 
@@ -102,12 +102,7 @@ class WeatherRetriever(BaseRetriever):
 
     def _supports_sparse(self, collection_name: str) -> bool:
         """Check if a Qdrant collection has `langchain-sparse` configured."""
-        try:
-            info = self.client.get_collection(collection_name=collection_name)
-            sparse_params = getattr(info.config.params, "sparse_vectors", None) or {}
-            return "langchain-sparse" in sparse_params
-        except Exception:
-            return False
+        return collection_supports_sparse(self.client, collection_name)
 
     def _get_vector_store(self, collection_name: Optional[str] = None) -> WeatherQdrantVectorStore:
         """Build a LangChain QdrantVectorStore configured for HYBRID or DENSE retrieval."""

@@ -11,15 +11,9 @@ import asyncio
 import json
 import random
 import re
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-
-# Ensure repository root is on sys.path for direct execution
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import httpx
 
@@ -104,6 +98,9 @@ class OpenMeteoClient:
             await self._client.aclose()
             self._client = None
 
+    def _backoff_seconds(self, attempt: int) -> float:
+        return self.settings.open_meteo_retry_backoff * (2 ** (attempt - 1)) + random.uniform(0.1, 0.5)
+
     async def _execute_with_retry(
         self,
         url: str,
@@ -113,7 +110,6 @@ class OpenMeteoClient:
         """Execute an HTTP GET request with exponential backoff and jitter."""
         client = self._get_client()
         max_retries = self.settings.open_meteo_max_retries
-        base_backoff = self.settings.open_meteo_retry_backoff
 
         for attempt in range(1, max_retries + 1):
             try:
@@ -124,74 +120,45 @@ class OpenMeteoClient:
                 )
                 response = await client.get(url, params=params)
 
-                # Handle HTTP 429 Rate Limit
                 if response.status_code == 429:
-                    retry_after_header = response.headers.get("Retry-After")
+                    retry_after = response.headers.get("Retry-After")
                     wait_time = (
-                        float(retry_after_header)
-                        if retry_after_header and retry_after_header.isdigit()
-                        else base_backoff * (2 ** (attempt - 1)) + random.uniform(0.1, 0.5)
+                        float(retry_after)
+                        if retry_after and retry_after.isdigit()
+                        else self._backoff_seconds(attempt)
                     )
-                    logger.warning_ctx(
-                        f"Rate limit (429) hit for {operation_name}",
-                        attempt=attempt,
-                        wait_seconds=wait_time,
-                    )
+                    logger.warning_ctx(f"Rate limit (429) hit for {operation_name}", attempt=attempt, wait_seconds=wait_time)
                     if attempt == max_retries:
-                        raise RateLimitExceededError(
-                            f"Open-Meteo rate limit exceeded after {max_retries} attempts."
-                        )
+                        raise RateLimitExceededError(f"Open-Meteo rate limit exceeded after {max_retries} attempts.")
                     await asyncio.sleep(wait_time)
                     continue
 
-                # Handle server errors (5xx)
                 if response.status_code >= 500:
-                    wait_time = base_backoff * (2 ** (attempt - 1)) + random.uniform(0.1, 0.5)
-                    logger.warning_ctx(
-                        f"Server error ({response.status_code}) on {operation_name}",
-                        attempt=attempt,
-                        wait_seconds=wait_time,
-                    )
+                    wait_time = self._backoff_seconds(attempt)
+                    logger.warning_ctx(f"Server error ({response.status_code}) on {operation_name}", attempt=attempt, wait_seconds=wait_time)
                     if attempt == max_retries:
-                        raise WeatherAPIResponseError(
-                            f"Server error {response.status_code} from Open-Meteo: {response.text}"
-                        )
+                        raise WeatherAPIResponseError(f"Server error {response.status_code} from Open-Meteo: {response.text}")
                     await asyncio.sleep(wait_time)
                     continue
 
-                # Handle client errors (4xx) other than 429
                 if response.status_code >= 400:
-                    raise WeatherAPIResponseError(
-                        f"Client error {response.status_code} from Open-Meteo: {response.text}"
-                    )
+                    raise WeatherAPIResponseError(f"Client error {response.status_code} from Open-Meteo: {response.text}")
 
-                # Parse JSON
                 try:
                     payload = response.json()
                 except Exception as exc:
-                    raise WeatherAPIResponseError(
-                        f"Malformed JSON received from {url}: {exc}"
-                    ) from exc
+                    raise WeatherAPIResponseError(f"Malformed JSON received from {url}: {exc}") from exc
 
-                # Check if API returned internal error object
                 if isinstance(payload, dict) and payload.get("error") is True:
-                    reason = payload.get("reason", "Unknown API error")
-                    raise WeatherAPIResponseError(f"Open-Meteo returned error: {reason}")
+                    raise WeatherAPIResponseError(f"Open-Meteo returned error: {payload.get('reason', 'Unknown API error')}")
 
                 return payload
 
             except (httpx.TimeoutException, httpx.NetworkError) as err:
-                wait_time = base_backoff * (2 ** (attempt - 1)) + random.uniform(0.1, 0.5)
-                logger.warning_ctx(
-                    f"Network/timeout error during {operation_name}",
-                    attempt=attempt,
-                    error=str(err),
-                    wait_seconds=wait_time,
-                )
+                wait_time = self._backoff_seconds(attempt)
+                logger.warning_ctx(f"Network/timeout error during {operation_name}", attempt=attempt, error=str(err), wait_seconds=wait_time)
                 if attempt == max_retries:
-                    raise OpenMeteoError(
-                        f"Network error communicating with Open-Meteo after {max_retries} attempts: {err}"
-                    ) from err
+                    raise OpenMeteoError(f"Network error communicating with Open-Meteo after {max_retries} attempts: {err}") from err
                 await asyncio.sleep(wait_time)
 
         raise OpenMeteoError(f"Exhausted retries for {operation_name}")
@@ -293,42 +260,6 @@ class OpenMeteoClient:
 
         return payload
 
-    async def fetch_weather_archive(
-        self,
-        latitude: float,
-        longitude: float,
-        start_date: str,
-        end_date: str,
-        hourly_vars: Optional[List[str]] = None,
-        city_metadata: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        """Fetch historical weather data from the Open-Meteo Archive API."""
-        variables = hourly_vars or self.STANDARD_HOURLY_VARS
-        params = {
-            "latitude": latitude,
-            "longitude": longitude,
-            "start_date": start_date,
-            "end_date": end_date,
-            "hourly": ",".join(variables),
-            "timezone": "UTC",
-        }
-
-        payload = await self._execute_with_retry(
-            url=self.settings.open_meteo_archive_url,
-            params=params,
-            operation_name="fetch_weather_archive",
-        )
-
-        city_name = (city_metadata or {}).get("name", f"{latitude}_{longitude}")
-        self._save_raw_snapshot(
-            city_name=city_name,
-            data_type="archive",
-            payload=payload,
-            metadata=city_metadata,
-        )
-
-        return payload
-
     def _save_raw_snapshot(
         self,
         city_name: str,
@@ -359,45 +290,3 @@ class OpenMeteoClient:
         except Exception as err:
             logger.warning_ctx(f"Failed to save raw snapshot: {err}")
             return None
-
-
-if __name__ == "__main__":
-    async def _demo() -> None:
-        city = sys.argv[1] if len(sys.argv) > 1 else "Chennai"
-        print(f"\n[+] Testing OpenMeteoClient for city: '{city}'...")
-        async with OpenMeteoClient() as client:
-            try:
-                geo = await client.geocode_city(city)
-                print(f"[✓] Geocoding resolved:")
-                print(f"    - Name:      {geo['name']}")
-                print(f"    - Country:   {geo.get('country', 'N/A')}")
-                print(f"    - Latitude:  {geo['latitude']}")
-                print(f"    - Longitude: {geo['longitude']}")
-
-                print(f"\n[+] Fetching live forecast & observations (past 1 day + 1 day forecast)...")
-                forecast = await client.fetch_weather_forecast(
-                    latitude=geo["latitude"],
-                    longitude=geo["longitude"],
-                    past_days=1,
-                    forecast_days=1,
-                    city_metadata=geo,
-                )
-                hourly = forecast.get("hourly", {})
-                times = hourly.get("time", [])
-                temps = hourly.get("temperature_2m", [])
-                humidities = hourly.get("relative_humidity_2m", [])
-                winds = hourly.get("wind_speed_10m", [])
-
-                print(f"[✓] Successfully retrieved {len(times)} hourly records.")
-                if times:
-                    latest_idx = len(times) - 1
-                    # Find observation closest to current hour if possible
-                    print(f"    - Most recent observation: {times[latest_idx]}")
-                    print(f"    - Temperature:             {temps[latest_idx]} °C")
-                    print(f"    - Relative Humidity:       {humidities[latest_idx]} %")
-                    print(f"    - Wind Speed (10m):        {winds[latest_idx]} km/h")
-                    print(f"[✓] Raw snapshot saved to data/raw/")
-            except Exception as e:
-                print(f"[!] Error running OpenMeteoClient: {e}")
-
-    asyncio.run(_demo())

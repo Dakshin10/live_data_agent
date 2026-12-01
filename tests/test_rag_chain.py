@@ -181,3 +181,22 @@ async def test_rag_chain_with_mock_llm(mock_retriever):
     res = await rag.aexecute_query("What is the current temperature in Chennai?")
     assert "34.0°C" in res["answer"]
     assert call_tracker["count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_rag_chain_allows_weather_typo_end_to_end(mock_retriever):
+    rag = WeatherRAGChain(retriever=mock_retriever)
+    res = await rag.aexecute_query("what is the current wheather at chennai")
+
+    assert res["intent"] == "latest"
+    assert res["city"] == "Chennai"
+    assert not res.get("guardrail", {}).get("blocked")
+    assert len(res["retrieved_document_ids"]) == 1
+    assert "Chennai" in res["answer"]
+    assert "34.0" in res["answer"] or "34" in res["answer"]
+
+    events = [ev async for ev in rag.astream_events("what is the current wheather at chennai")]
+    metadata_events = [ev["data"] for ev in events if ev["type"] == "metadata"]
+    assert len(metadata_events) == 1
+    assert metadata_events[0]["intent"] == "latest"
+    assert not metadata_events[0].get("guardrail", {}).get("blocked")

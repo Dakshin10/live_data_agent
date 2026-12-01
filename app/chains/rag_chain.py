@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, List, Optional
 
 from langchain_core.messages import BaseMessage
 from langchain_core.runnables import RunnableLambda
@@ -297,17 +297,16 @@ class WeatherRAGChain:
             "cached": False,
         }
 
-    @traceable(name="WeatherRAGPipeline", run_type="chain")
-    async def aexecute_query(
+    async def _resolve_preflight_or_context(
         self,
         question: str,
-        conversation_id: Optional[str] = None,
-        chat_history: Optional[List[BaseMessage]] = None,
-        raw_history: Optional[List[Dict[str, str]]] = None,
-        bypass_cache: bool = False,
+        conversation_id: Optional[str],
+        chat_history: Optional[List[BaseMessage]],
+        raw_history: Optional[List[Dict[str, str]]],
+        bypass_cache: bool,
+        start_time: float,
     ) -> Dict[str, Any]:
-        """Execute complete RAG pipeline asynchronously under one unified LangSmith trace."""
-        start_time = time.perf_counter()
+        """Run input guardrails, cache lookup, and context retrieval shared by sync and stream entrypoints."""
         clean_q = question.strip()
         history = (
             chat_history
@@ -318,7 +317,7 @@ class WeatherRAGChain:
         # 0. Input Guardrail (prompt injection, code-gen hijacking, off-topic rejection)
         guard_in = await self.guardrails.acheck_input(question=clean_q, chat_history=history)
         if not guard_in.get("allowed", True):
-            return self._build_guardrail_response(guard_in, start_time)
+            return {"short_circuit": self._build_guardrail_response(guard_in, start_time)}
         clean_q = guard_in.get("sanitized_question", clean_q)
 
         cache = get_query_cache()
@@ -333,7 +332,7 @@ class WeatherRAGChain:
             cached_res = cache.get(cache_key)
             if cached_res is not None:
                 logger.info_ctx(f"Cache hit for query: '{clean_q}'", latency_ms=1.5)
-                return cached_res
+                return {"short_circuit": cached_res}
 
         logger.info_ctx(
             f"Executing RAG query: '{clean_q}'",
@@ -344,9 +343,39 @@ class WeatherRAGChain:
 
         ctx = await self._prepare_context(clean_q, history, conversation_id)
         if ctx["status"] == "clarification":
-            return self._build_clarification_response(ctx["parsed"], start_time)
+            return {"short_circuit": self._build_clarification_response(ctx["parsed"], start_time)}
         if ctx["status"] == "empty":
-            return self._build_empty_response(ctx["parsed"], clean_q, start_time)
+            return {"short_circuit": self._build_empty_response(ctx["parsed"], clean_q, start_time)}
+
+        return {
+            "short_circuit": None,
+            "clean_q": clean_q,
+            "history": history,
+            "cache": cache,
+            "cache_key": cache_key,
+            "ctx": ctx,
+        }
+
+    @traceable(name="WeatherRAGPipeline", run_type="chain")
+    async def aexecute_query(
+        self,
+        question: str,
+        conversation_id: Optional[str] = None,
+        chat_history: Optional[List[BaseMessage]] = None,
+        raw_history: Optional[List[Dict[str, str]]] = None,
+        bypass_cache: bool = False,
+    ) -> Dict[str, Any]:
+        """Execute complete RAG pipeline asynchronously under one unified LangSmith trace."""
+        start_time = time.perf_counter()
+        stage = await self._resolve_preflight_or_context(
+            question, conversation_id, chat_history, raw_history, bypass_cache, start_time
+        )
+        if stage["short_circuit"] is not None:
+            return stage["short_circuit"]
+
+        clean_q = stage["clean_q"]
+        history = stage["history"]
+        ctx = stage["ctx"]
 
         answer = await self.answer_chain.agenerate_answer(
             question=clean_q,
@@ -369,9 +398,8 @@ class WeatherRAGChain:
             return response
 
         append_turn_to_history(conversation_id, clean_q, answer)
-
         if self.use_cache and not bypass_cache:
-            cache.set(cache_key, response)
+            stage["cache"].set(stage["cache_key"], response)
 
         logger.info_ctx(
             f"Completed RAG query in {response['latency_ms']}ms",
@@ -392,49 +420,18 @@ class WeatherRAGChain:
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Stream structured token chunks followed by a final metadata event (zero double-calls)."""
         start_time = time.perf_counter()
-        clean_q = question.strip()
-        history = (
-            chat_history
-            if chat_history is not None
-            else build_chat_history(conversation_id=conversation_id, raw_history=raw_history)
+        stage = await self._resolve_preflight_or_context(
+            question, conversation_id, chat_history, raw_history, bypass_cache, start_time
         )
-
-        # 0. Input Guardrail (prompt injection, code-gen hijacking, off-topic rejection)
-        guard_in = await self.guardrails.acheck_input(question=clean_q, chat_history=history)
-        if not guard_in.get("allowed", True):
-            res = self._build_guardrail_response(guard_in, start_time)
-            yield {"type": "token", "data": res["answer"] or ""}
+        if stage["short_circuit"] is not None:
+            res = stage["short_circuit"]
+            yield {"type": "token", "data": res.get("answer") or ""}
             yield {"type": "metadata", "data": res}
             return
-        clean_q = guard_in.get("sanitized_question", clean_q)
 
-        cache = get_query_cache()
-        coll_name = getattr(self.retriever, "collection_name", "default")
-        cache_key = cache.make_key(
-            collection_name=coll_name,
-            question=clean_q,
-            conversation_id=conversation_id,
-            history_len=len(history),
-        )
-        if self.use_cache and not bypass_cache:
-            cached_res = cache.get(cache_key)
-            if cached_res is not None:
-                logger.info_ctx(f"Streaming cache hit for query: '{clean_q}'", latency_ms=1.5)
-                yield {"type": "token", "data": cached_res["answer"]}
-                yield {"type": "metadata", "data": cached_res}
-                return
-
-        ctx = await self._prepare_context(clean_q, history, conversation_id)
-        if ctx["status"] == "clarification":
-            res = self._build_clarification_response(ctx["parsed"], start_time)
-            yield {"type": "token", "data": res["answer"] or ""}
-            yield {"type": "metadata", "data": res}
-            return
-        if ctx["status"] == "empty":
-            res = self._build_empty_response(ctx["parsed"], clean_q, start_time)
-            yield {"type": "token", "data": res["answer"]}
-            yield {"type": "metadata", "data": res}
-            return
+        clean_q = stage["clean_q"]
+        history = stage["history"]
+        ctx = stage["ctx"]
 
         collected_chunks: List[str] = []
         async for chunk in self.answer_chain.astream_answer(
@@ -463,7 +460,7 @@ class WeatherRAGChain:
         append_turn_to_history(conversation_id, clean_q, full_answer)
 
         if self.use_cache and not bypass_cache:
-            cache.set(cache_key, response)
+            stage["cache"].set(stage["cache_key"], response)
 
         yield {"type": "metadata", "data": response}
 
@@ -483,12 +480,3 @@ class WeatherRAGChain:
         ):
             if event["type"] == "token":
                 yield event["data"]
-
-    def execute_query(
-        self,
-        question: str,
-        conversation_id: Optional[str] = None,
-        chat_history: Optional[List[BaseMessage]] = None,
-    ) -> Dict[str, Any]:
-        """Synchronous wrapper for RAG query execution."""
-        return asyncio.run(self.aexecute_query(question, conversation_id, chat_history))

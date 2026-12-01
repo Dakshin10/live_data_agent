@@ -12,10 +12,6 @@ from typing import Any, Dict, List, Optional
 from langchain_core.documents import Document
 from qdrant_client.http import models
 
-from app.observability.logging import get_logger
-
-logger = get_logger(__name__)
-
 
 def build_city_filter(city: str) -> models.Filter:
     """Build a Qdrant filter matching city name or normalized city_key."""
@@ -88,22 +84,7 @@ def build_time_range_filter(
 
     # City condition
     if city:
-        clean_city = city.strip()
-        city_key = clean_city.lower()
-        must_conditions.append(
-            models.Filter(
-                should=[
-                    models.FieldCondition(
-                        key="city_key",
-                        match=models.MatchValue(value=city_key),
-                    ),
-                    models.FieldCondition(
-                        key="city",
-                        match=models.MatchValue(value=clean_city),
-                    ),
-                ]
-            )
-        )
+        must_conditions.append(build_city_filter(city))
 
     return models.Filter(must=must_conditions)
 
