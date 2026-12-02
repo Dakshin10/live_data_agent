@@ -194,17 +194,12 @@ def normalize_weather_response(
     }
     weather_codes = hourly.get("weather_code", [None] * record_count)
 
-    normalized_records: List[Dict[str, Any]] = []
-
-    for i in range(record_count):
-        raw_time_str = times[i]
-        try:
-            recorded_at, recorded_at_epoch = parse_utc_timestamp(str(raw_time_str))
-        except Exception as exc:
-            logger.warning_ctx(f"Skipping record with unparseable timestamp '{raw_time_str}': {exc}")
-            continue
-
-        raw_code = weather_codes[i]
+    def _build_record(
+        recorded_at: str,
+        recorded_at_epoch: int,
+        raw_code: Any,
+        values_by_norm_key: Dict[str, Any],
+    ) -> Dict[str, Any]:
         valid_code: Optional[int] = None
         if raw_code is not None:
             try:
@@ -220,7 +215,7 @@ def normalize_weather_response(
         ):
             effective_doc_type = "forecast"
 
-        record: Dict[str, Any] = {
+        return {
             "city": city_name,
             "city_key": city_key,
             "country": country,
@@ -233,8 +228,8 @@ def normalize_weather_response(
             "ingested_at": ingested_at,
             "ingested_at_epoch": ingested_at_epoch,
             **{
-                norm_key: validate_metric_range(norm_key, arr[i] if arr is not None else None)
-                for norm_key, arr in metric_arrays.items()
+                norm_key: validate_metric_range(norm_key, values_by_norm_key.get(norm_key))
+                for norm_key in metric_arrays
             },
             "weather_code": valid_code,
             "weather_description": get_weather_description(valid_code),
@@ -242,7 +237,42 @@ def normalize_weather_response(
             "source_type": "numerical_weather_prediction",
             "document_type": effective_doc_type,
         }
+
+    normalized_records: List[Dict[str, Any]] = []
+    epoch_to_index: Dict[int, int] = {}
+
+    for i in range(record_count):
+        raw_time_str = times[i]
+        try:
+            recorded_at, recorded_at_epoch = parse_utc_timestamp(str(raw_time_str))
+        except Exception as exc:
+            logger.warning_ctx(f"Skipping record with unparseable timestamp '{raw_time_str}': {exc}")
+            continue
+
+        row_values = {
+            norm_key: (arr[i] if arr is not None else None)
+            for norm_key, arr in metric_arrays.items()
+        }
+        record = _build_record(recorded_at, recorded_at_epoch, weather_codes[i], row_values)
+        epoch_to_index[recorded_at_epoch] = len(normalized_records)
         normalized_records.append(record)
+
+    # Also ingest Open-Meteo's 15-minute live `current` reading when present so observations stay <=20m fresh
+    current_block = raw_response.get("current")
+    if isinstance(current_block, dict) and current_block.get("time"):
+        try:
+            curr_at, curr_epoch = parse_utc_timestamp(str(current_block["time"]))
+            curr_values = {
+                norm_key: current_block.get(api_key)
+                for api_key, norm_key in metric_field_map
+            }
+            curr_record = _build_record(curr_at, curr_epoch, current_block.get("weather_code"), curr_values)
+            if curr_epoch in epoch_to_index:
+                normalized_records[epoch_to_index[curr_epoch]] = curr_record
+            else:
+                normalized_records.append(curr_record)
+        except Exception as exc:
+            logger.warning_ctx(f"Skipping unparseable current observation '{current_block.get('time')}': {exc}")
 
     logger.info_ctx(
         f"Normalized {len(normalized_records)} records for city '{city_name}'",

@@ -106,6 +106,8 @@ async def test_fetch_weather_forecast_success(test_settings):
 
     assert "hourly" in res
     assert len(res["hourly"]["time"]) == 2
+    sent_params = mock_client.get.call_args.kwargs["params"]
+    assert "current" in sent_params and "hourly" in sent_params
     # Verify snapshot saved
     snapshots = list(client.raw_data_dir.glob("*.json"))
     assert len(snapshots) == 1

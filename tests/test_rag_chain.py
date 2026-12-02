@@ -200,3 +200,27 @@ async def test_rag_chain_allows_weather_typo_end_to_end(mock_retriever):
     assert len(metadata_events) == 1
     assert metadata_events[0]["intent"] == "latest"
     assert not metadata_events[0].get("guardrail", {}).get("blocked")
+
+
+def test_clean_answer_formatting_and_note_parsing():
+    from app.chains.answer_generation import clean_answer_formatting
+    from streamlit_app import format_callout_html, parse_content_and_note
+
+    raw_llm = (
+        "The most recent temperature recorded for Chennai was **28.3 °C** at **2026-12-02 T11:00:00 Z**.\n\n"
+        "**Data note:** The data is flagged as stale; the latest available observation is from 47 minutes ago "
+        "(2026-12-02 T11:00:00 Z)."
+    )
+    cleaned = clean_answer_formatting(raw_llm)
+    assert "28.3°C" in cleaned
+    assert "2026-12-02T11:00:00Z" in cleaned
+    assert "**Data note:**" not in cleaned
+    assert "\n\nData note: The data is flagged as stale" in cleaned
+
+    main_part, note_part = parse_content_and_note(raw_llm)
+    assert main_part == "The most recent temperature recorded for Chennai was **28.3°C** at **2026-12-02T11:00:00Z**."
+    assert not main_part.endswith("**")
+    assert note_part is not None
+    assert not note_part.startswith("**")
+    assert "2026-12-02T11:00:00Z" in note_part
+    assert "**" not in format_callout_html(note_part)

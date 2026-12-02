@@ -238,6 +238,7 @@ class OpenMeteoClient:
             "latitude": latitude,
             "longitude": longitude,
             "hourly": ",".join(variables),
+            "current": ",".join(variables),
             "past_days": max(0, min(past_days, 92)),
             "forecast_days": max(1, min(forecast_days, 16)),
             "timezone": "UTC",  # Guarantee UTC timestamp format

@@ -28,7 +28,7 @@ from app.analytics.comparisons import (
     rank_cities,
 )
 from app.analytics.freshness import validate_freshness
-from app.chains.answer_generation import AnswerGenerationChain
+from app.chains.answer_generation import AnswerGenerationChain, clean_answer_formatting
 from app.chains.cache import clear_query_cache, get_query_cache
 from app.chains.guardrails import WeatherGuardrailChain
 from app.chains.memory import append_turn_to_history, build_chat_history
@@ -446,7 +446,7 @@ class WeatherRAGChain:
             collected_chunks.append(chunk)
             yield {"type": "token", "data": chunk}
 
-        full_answer = "".join(collected_chunks).strip()
+        full_answer = clean_answer_formatting("".join(collected_chunks))
         guard_out = await self.guardrails.acheck_output(full_answer)
         if not guard_out.get("allowed", True):
             full_answer = guard_out["answer"]

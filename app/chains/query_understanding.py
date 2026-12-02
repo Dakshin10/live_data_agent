@@ -309,12 +309,14 @@ class QueryUnderstandingChain:
         elif "history" in q_lower or "past" in q_lower or "last" in q_lower:
             intent = "historical"
 
-        # 3. Detect time window
+        # 3. Detect time window (supports relative hours/days/weeks, today, yesterday, ISO dates)
         time_window = None
-        for pattern in ["last 6 hours", "last 24 hours", "last 12 hours", "today", "yesterday"]:
-            if pattern in q_lower:
-                time_window = pattern
-                break
+        tw_match = re.search(
+            r"\b(?:(?:last|past)\s+\d+\s+(?:hours?|days?|weeks?)|(?:this|past|last)\s+week|today|yesterday|\d{4}-\d{2}-\d{2})\b",
+            q_lower,
+        )
+        if tw_match:
+            time_window = tw_match.group(0)
 
         # 4. Detect known Indian and global cities
         known_cities = [

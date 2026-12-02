@@ -130,6 +130,12 @@ async def test_query_understanding_chain_rule_based_fallback():
     res6 = await chain.aunderstand_query("what is the current weather in new york")
     assert res6["city"] == "New York"
 
+    res7 = await chain.aunderstand_query("Show Chennai weather for the past 90 days")
+    assert res7["city"] == "Chennai"
+    assert res7["intent"] == "historical"
+    assert res7["time_window"] == "past 90 days"
+    assert res7["start_epoch"] is not None
+
 
 @pytest.mark.asyncio
 async def test_query_understanding_chain_with_mock_llm():

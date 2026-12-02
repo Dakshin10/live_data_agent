@@ -7,6 +7,7 @@ flawless Markdown tables, KPI callouts, and latency telemetry without HTML parsi
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -347,7 +348,8 @@ def auto_refresh_city_if_stale(question: str) -> None:
 
     for candidate in matches:
         candidate_clean = candidate.strip()
-        if candidate_clean.lower() in common_stops or len(candidate_clean) < 3:
+        words = candidate_clean.lower().split()
+        if len(candidate_clean) < 3 or any(w in common_stops for w in words):
             continue
 
         try:
@@ -437,16 +439,37 @@ def render_html(html_str: str) -> None:
     st.markdown(collapsed, unsafe_allow_html=True)
 
 
+def clean_display_text(text: str) -> str:
+    """Normalize spaced ISO-8601 timestamps and degree symbols before rendering."""
+    cleaned = re.sub(
+        r"(\d{4}-\d{2}-\d{2})\s+T(\d{2}:\d{2}(?::\d{2})?)\s+Z\b",
+        r"\1T\2Z",
+        text or "",
+    )
+    return re.sub(r"(\d)\s+°([CF])\b", r"\1°\2", cleaned)
+
+
 def parse_content_and_note(text: str) -> Tuple[str, Optional[str]]:
-    """Separate the main prose answer from the 'Data note:' or 'Staleness notice:' note."""
+    """Separate the main prose answer from any trailing Data note / Staleness notice block."""
+    normalized = clean_display_text(text)
     match = re.search(
-        r"\n*(?:Data note|Staleness notice|Note):\s*(.*)", text, re.IGNORECASE | re.DOTALL
+        r"(?:^|\n)[ \t]*(?:[-*>#]+[ \t]*)?[*_`]*\b(?:Data\s+transparency\s+notice|Data\s+note|Staleness\s+notice|Staleness\s+warning|Note)\b[*_`]*:[*_`]*[ \t]*(.*)",
+        normalized,
+        re.IGNORECASE | re.DOTALL,
     )
     if match:
-        main_part = text[: match.start()].strip()
-        note_part = match.group(1).strip()
-        return main_part, note_part
-    return text.strip(), None
+        main_part = re.sub(r"(?:\n\s*[*_`]+|\s*\*+$)", "", normalized[: match.start()]).strip()
+        note_part = re.sub(r"^[*_`]+\s*", "", match.group(1)).strip()
+        if note_part.count("**") % 2 == 1:
+            note_part = re.sub(r"\s*\*\*$", "", note_part).strip()
+        return main_part, (note_part or None)
+    return normalized.strip(), None
+
+
+def format_callout_html(note: str) -> str:
+    """Escape HTML in note text and convert paired **bold** spans safely for callout rendering."""
+    escaped = html.escape(note)
+    return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
 
 
 def format_timestamp_chips(timestamps: List[str]) -> List[str]:
@@ -622,7 +645,7 @@ for msg in st.session_state.messages:
                 render_html(
                     f"""<div class='callout-box'>
                         <div class='callout-title'>⚠ DATA TRANSPARENCY NOTICE</div>
-                        <div class='callout-content'>{data_note}</div>
+                        <div class='callout-content'>{format_callout_html(data_note)}</div>
                     </div>"""
                 )
 
@@ -705,7 +728,9 @@ if prompt_to_run and prompt_to_run.strip():
             response_data = query_rag_backend(
                 clean_prompt, history, st.session_state.get("conversation_id")
             )
-        answer_text = streamed_text or response_data.get("answer", "No response generated.")
+        answer_text = clean_display_text(
+            response_data.get("answer") or streamed_text or "No response generated."
+        )
 
         # Persist assistant message with telemetry and metadata
         st.session_state.messages.append(

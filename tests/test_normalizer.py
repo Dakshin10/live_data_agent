@@ -113,3 +113,33 @@ def test_normalize_weather_array_mismatch_raises_error():
 def test_normalize_weather_missing_hourly_section():
     with pytest.raises(DataValidationError, match="missing 'hourly'"):
         normalize_weather_response({}, {"name": "Chennai"})
+
+
+def test_normalize_weather_includes_live_current_observation():
+    from datetime import datetime, timedelta, timezone
+
+    now_utc = datetime.now(timezone.utc)
+    hourly_past = (now_utc - timedelta(minutes=47)).replace(minute=0, second=0, microsecond=0)
+    current_slot = (now_utc - timedelta(minutes=2)).replace(second=0, microsecond=0)
+
+    raw_payload = {
+        "hourly": {
+            "time": [hourly_past.strftime("%Y-%m-%dT%H:%M")],
+            "temperature_2m": [28.0],
+            "relative_humidity_2m": [76],
+        },
+        "current": {
+            "time": current_slot.strftime("%Y-%m-%dT%H:%M"),
+            "temperature_2m": 28.3,
+            "relative_humidity_2m": 74,
+            "weather_code": 2,
+        },
+    }
+    records = normalize_weather_response(raw_payload, {"name": "Chennai", "country": "India"})
+    assert len(records) == 2
+    curr = records[-1]
+    assert curr["recorded_at"] == current_slot.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert curr["temperature"] == 28.3
+    assert curr["humidity"] == 74.0
+    assert curr["weather_description"] == "Partly cloudy"
+    assert curr["document_type"] == "observation"
