@@ -22,6 +22,7 @@ The platform ingests live and historical hourly weather metrics from Open-Meteo 
 11. [Automated Testing and RAG Evaluation](#11-automated-testing-and-rag-evaluation)
 12. [Docker Deployment](#12-docker-deployment)
 13. [Meteorological Variables Reference](#13-meteorological-variables-reference)
+14. [Data Transformation Pipeline (Open-Meteo JSON to Qdrant PointStruct)](#14-data-transformation-pipeline-open-meteo-json-to-qdrant-pointstruct)
 
 ---
 
@@ -464,3 +465,155 @@ docker compose down
 | `pressure_msl` | `pressure` | `hPa` | Mean sea level atmospheric pressure |
 | `cloud_cover` | `cloud_cover` | `%` | Total cloud cover (`0` to `100`) |
 | `weather_code` | `weather_condition` | `WMO` | Mapped to standard meteorological descriptions |
+
+---
+
+## 14. Data Transformation Pipeline (Open-Meteo JSON to Qdrant PointStruct)
+
+Below is the exact data shape at each stage, from the **raw Open-Meteo JSON** to the **Qdrant `PointStruct`** passed to `client.upsert()`:
+
+### Stage 1: Raw Open-Meteo JSON (`app/clients/open_meteo.py`)
+Open-Meteo returns column-oriented parallel arrays under `hourly` plus a single live object under `current`:
+
+```json
+{
+  "latitude": 13.110721,
+  "longitude": 80.2459,
+  "timezone": "GMT",
+  "current": {
+    "time": "2026-12-02T11:45",
+    "temperature_2m": 28.3,
+    "relative_humidity_2m": 74,
+    "precipitation": 0.0,
+    "rain": 0.0,
+    "wind_speed_10m": 16.2,
+    "wind_direction_10m": 95,
+    "weather_code": 2,
+    "cloud_cover": 35,
+    "pressure_msl": 1011.8
+  },
+  "hourly": {
+    "time": ["2026-12-02T10:00", "2026-12-02T11:00", "2026-12-02T12:00"],
+    "temperature_2m": [27.5, 28.0, 29.1],
+    "relative_humidity_2m": [78, 76, 70]
+  }
+}
+```
+
+### Stage 2: Normalized Flat Record (`app/ingestion/normalizer.py`)
+`normalize_weather_response()` unpacks each hourly index + `current` into row-oriented dictionaries:
+- Parses `time` -> UTC ISO string + Unix `recorded_at_epoch`
+- Validates bounds (`METRIC_BOUNDS`) and preserves missing values as `None`
+- Maps `weather_code` (`2`) -> `weather_description` (`"Partly cloudy"`)
+- Tags `document_type`: `"observation"` if `recorded_at_epoch <= ingested_at_epoch`, else `"forecast"`
+
+```json
+{
+  "city": "Chennai",
+  "city_key": "chennai",
+  "country": "India",
+  "latitude": 13.08784,
+  "longitude": 80.27847,
+  "elevation": 14.0,
+  "timezone": "Asia/Kolkata",
+  "recorded_at": "2026-12-02T11:45:00Z",
+  "recorded_at_epoch": 1796211900,
+  "ingested_at": "2026-12-02T11:47:12Z",
+  "ingested_at_epoch": 1796212032,
+  "temperature": 28.3,
+  "humidity": 74.0,
+  "precipitation": 0.0,
+  "rainfall": 0.0,
+  "wind_speed": 16.2,
+  "wind_direction": 95.0,
+  "weather_code": 2,
+  "weather_description": "Partly cloudy",
+  "cloud_cover": 35.0,
+  "pressure": 1011.8,
+  "source": "Open-Meteo",
+  "source_type": "numerical_weather_prediction",
+  "document_type": "observation"
+}
+```
+
+### Stage 3: LangChain `Document` (`app/ingestion/document_builder.py`)
+`build_document_from_record()` generates:
+- **`id`**: Deterministic `UUIDv5` from `"weather:chennai:1796211900:observation"`
+- **`page_content`**: Natural-language prose (used for embedding)
+- **`metadata`**: Structured dict (used for Qdrant filters & Python math)
+
+```python
+Document(
+    id="d4c8e2a1-...",  # UUIDv5(city_key, recorded_at_epoch, document_type)
+    page_content=(
+        "Weather conditions in Chennai, India at 2026-12-02T11:45:00Z. "
+        "Condition: Partly cloudy. Temperature: 28.3°C. Relative humidity: 74.0%. "
+        "Rainfall: 0.0 mm. Wind speed: 16.2 km/h from 95.0° (E). "
+        "Cloud cover: 35.0%. Atmospheric pressure: 1011.8 hPa. "
+        "Source: Open-Meteo (numerical_weather_prediction)."
+    ),
+    metadata={
+        "id": "d4c8e2a1-...",
+        "city": "Chennai",
+        "city_key": "chennai",
+        "recorded_at": "2026-12-02T11:45:00Z",
+        "recorded_at_epoch": 1796211900,
+        "temperature": 28.3,
+        "humidity": 74.0,
+        "document_type": "observation",
+        # ...all other fields
+    },
+)
+```
+
+*(In parallel, `build_rollup_documents()` aggregates all `"observation"` records for the same city+date into a daily `hourly_rollup` `Document` for the `weather_hourly_rollups` collection.)*
+
+### Stage 4: Final Qdrant `PointStruct` Passed to `client.upsert()` (`app/vectorstore/indexer.py`)
+`QdrantWeatherIndexer.upsert_documents()` embeds `page_content` with both **BGE dense** (`384` floats) and **BM25 sparse** (`indices` + `values`), and builds the exact Qdrant point:
+
+```json
+{
+  "id": "d4c8e2a1-...",
+  "vector": {
+    "": [0.0184, -0.0421, 0.0732, "... (384 normalized floats from bge-small-en-v1.5)"],
+    "langchain-sparse": {
+      "indices": [142819, 398210, 812044, "... (blake2b hashed unigrams/bigrams)"],
+      "values": [1.0, 1.3846, 1.0, "... (BM25 term-saturation weights)"]
+    }
+  },
+  "payload": {
+    "id": "d4c8e2a1-...",
+    "city": "Chennai",
+    "city_key": "chennai",
+    "country": "India",
+    "recorded_at": "2026-12-02T11:45:00Z",
+    "recorded_at_epoch": 1796211900,
+    "ingested_at": "2026-12-02T11:47:12Z",
+    "ingested_at_epoch": 1796212032,
+    "temperature": 28.3,
+    "humidity": 74.0,
+    "precipitation": 0.0,
+    "rainfall": 0.0,
+    "wind_speed": 16.2,
+    "wind_direction": 95.0,
+    "weather_code": 2,
+    "weather_description": "Partly cloudy",
+    "cloud_cover": 35.0,
+    "pressure": 1011.8,
+    "source": "Open-Meteo",
+    "source_type": "numerical_weather_prediction",
+    "document_type": "observation",
+    "page_content": "Weather conditions in Chennai, India at 2026-12-02T11:45:00Z. ...",
+    "metadata": {
+      "id": "d4c8e2a1-...",
+      "city": "Chennai",
+      "city_key": "chennai",
+      "temperature": 28.3
+    }
+  }
+}
+```
+
+#### Why `payload` has both flat keys AND `"metadata"`
+- **Top-level flat keys** (`city_key`, `recorded_at_epoch`, `document_type`, `temperature`, etc.) are indexed by Qdrant's payload indexes for fast filtering and sorting (`get_latest_reading`, `get_historical_readings`).
+- **`page_content` + nested `"metadata"`** make the exact same point natively readable by LangChain's `QdrantVectorStore` during hybrid search (`semantic_search`).

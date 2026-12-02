@@ -79,6 +79,13 @@ def clean_answer_formatting(text: str) -> str:
     return cleaned.strip()
 
 
+def _format_metric_value(value: Any, unit: str) -> str:
+    """Format value and unit cleanly (tight for °C/%/°, spaced for km/h, mm, hPa)."""
+    if not unit or unit in ("°C", "°F", "%", "°"):
+        return f"{value}{unit}"
+    return f"{value} {unit}"
+
+
 def format_context_documents(documents: List[Any], max_docs: int = 15) -> str:
     """Format retrieved document contents for prompt injection."""
     if not documents:
@@ -162,8 +169,7 @@ class AnswerGenerationChain:
 
         # 2. Average
         if intent == "average" and analytics.get("average") is not None:
-            avg_val = analytics["average"]
-            unit = analytics.get("unit", "")
+            avg_str = _format_metric_value(analytics["average"], analytics.get("unit", ""))
             metric = analytics.get("metric", "value")
             count = analytics.get("valid_count", 0)
             start_ts = analytics.get("start_time")
@@ -171,23 +177,21 @@ class AnswerGenerationChain:
 
             time_range_str = f"between {start_ts} and {end_ts} " if start_ts and end_ts else ""
             return (
-                f"The average {metric} in {city or 'the city'} was {avg_val}{unit} "
+                f"The average {metric} in {city or 'the city'} was {avg_str} "
                 f"{time_range_str}based on {count} valid observations.{note_suffix}"
             ).strip()
 
         # 3. Minimum
         if intent == "minimum" and analytics.get("minimum") is not None:
-            min_val = analytics["minimum"]
-            unit = analytics.get("unit", "")
+            min_str = _format_metric_value(analytics["minimum"], analytics.get("unit", ""))
             ts = analytics.get("recorded_at")
-            return f"The minimum recorded {analytics.get('metric', 'value')} was {min_val}{unit} (recorded at {ts}).{note_suffix}"
+            return f"The minimum recorded {analytics.get('metric', 'value')} was {min_str} (recorded at {ts}).{note_suffix}"
 
         # 4. Maximum
         if intent == "maximum" and analytics.get("maximum") is not None:
-            max_val = analytics["maximum"]
-            unit = analytics.get("unit", "")
+            max_str = _format_metric_value(analytics["maximum"], analytics.get("unit", ""))
             ts = analytics.get("recorded_at")
-            return f"The maximum recorded {analytics.get('metric', 'value')} was {max_val}{unit} (recorded at {ts}).{note_suffix}"
+            return f"The maximum recorded {analytics.get('metric', 'value')} was {max_str} (recorded at {ts}).{note_suffix}"
 
         # 5. Comparison
         if intent == "comparison" and "cities" in analytics:
@@ -195,14 +199,14 @@ class AnswerGenerationChain:
             if delta:
                 c1 = delta["reference_city"]
                 c2 = delta["comparison_city"]
-                diff = delta["absolute_difference"]
-                higher = delta["higher_city"]
                 unit = delta["unit"]
-                avg1 = analytics["cities"][c1].get("average")
-                avg2 = analytics["cities"][c2].get("average")
+                diff_str = _format_metric_value(delta["absolute_difference"], unit)
+                higher = delta["higher_city"]
+                avg1 = _format_metric_value(analytics["cities"][c1].get("average"), unit)
+                avg2 = _format_metric_value(analytics["cities"][c2].get("average"), unit)
                 return (
-                    f"Comparison between {c1} and {c2}: {c1} average was {avg1}{unit}, "
-                    f"while {c2} average was {avg2}{unit}. {higher} was higher by {diff}{unit}.{note_suffix}"
+                    f"Comparison between {c1} and {c2}: {c1} average was {avg1}, "
+                    f"while {c2} average was {avg2}. {higher} was higher by {diff_str}.{note_suffix}"
                 )
 
         # 6. Ranking
@@ -210,13 +214,26 @@ class AnswerGenerationChain:
             ranks = analytics["ranked_cities"]
             if ranks:
                 top = ranks[0]
+                val_str = _format_metric_value(top["value"], top["unit"])
                 return (
-                    f"{top['city']} had the highest recorded {top['metric']} at {top['value']}{top['unit']} "
+                    f"{top['city']} had the highest recorded {top['metric']} at {val_str} "
                     f"(ranked #1 of {len(ranks)} available cities).{note_suffix}"
                 )
 
-        # 7. Fallback to first document content
+        # 7. Historical / Summary or general document fallback
         if documents:
+            if intent in ("historical", "summary") and len(documents) > 1:
+                first_meta = getattr(documents[0], "metadata", {})
+                last_meta = getattr(documents[-1], "metadata", {})
+                city_name = last_meta.get("city") or city or "the requested city"
+                start_ts = first_meta.get("recorded_at")
+                end_ts = last_meta.get("recorded_at")
+                temp = last_meta.get("temperature")
+                temp_part = f" Latest temperature was {temp}°C." if temp is not None else ""
+                return (
+                    f"Retrieved {len(documents)} weather observations for {city_name} "
+                    f"spanning {start_ts} to {end_ts}.{temp_part}{note_suffix}"
+                )
             doc = documents[0]
             content = getattr(doc, "page_content", "")
             return f"{content}{note_suffix}"
